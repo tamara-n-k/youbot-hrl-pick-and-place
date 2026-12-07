@@ -7,7 +7,7 @@ The policy is split in two:
 Each part has its own entropy temperature (alpha_s, alpha_p) with its own target. With only 3 primitives the
 losses sum over all of them, weighted by pi_s, instead of sampling the discrete choice (MAPLE's one_hot_s mode).
 
-The action sent to the env is [one_hot(a), x], so YouBotPnPEnv.step's argmax over action[:3] picks a.
+The action sent to the env is [one_hot(a), x], so YouBotPnPEnv.step's argmax over action[:n_prim] picks a.
 """
 
 import copy
@@ -17,7 +17,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-N_PRIM, N_PARAM = 3, 4                 # grasp/reach/open; x, y, z, yaw
+N_PARAM = 4                                # x, y, z, yaw
+PRIMITIVES = ("grasp", "reach", "open")    # default discrete choices; repeated names = several heads for one primitive
 LOG_STD_MIN, LOG_STD_MAX = -20, 2
 LOGITS_MAX = 10                        # as in MAPLE's CategoricalPolicy
 
@@ -33,14 +34,14 @@ def mlp(inp, out, hidden=(256, 256)):
 class HybridPolicy(nn.Module):
     """task policy: categorical over primitives; parameter policy: one tanh-Gaussian head per primitive"""
 
-    def __init__(self, obs_dim, hidden=(256, 256)):
+    def __init__(self, obs_dim, n_prim, hidden=(256, 256)):
         super().__init__()
-        self.task = mlp(obs_dim, N_PRIM, hidden)
-        self.params = nn.ModuleList(mlp(obs_dim, 2 * N_PARAM, hidden) for _ in range(N_PRIM))
+        self.task = mlp(obs_dim, n_prim, hidden)
+        self.params = nn.ModuleList(mlp(obs_dim, 2 * N_PARAM, hidden) for _ in range(n_prim))
 
     def forward(self, obs):
         logits = self.task(obs).clamp(-LOGITS_MAX, LOGITS_MAX)
-        out = torch.stack([p(obs) for p in self.params], dim=1)          # (B, N_PRIM, 2*N_PARAM)
+        out = torch.stack([p(obs) for p in self.params], dim=1)          # (B, n_prim, 2*N_PARAM)
         mean, log_std = out.split(N_PARAM, dim=-1)
         return logits, mean, log_std.clamp(LOG_STD_MIN, LOG_STD_MAX).exp()
 
@@ -50,31 +51,25 @@ class HybridPolicy(nn.Module):
         u = mean + std * torch.randn_like(mean)
         x = torch.tanh(u)
         log_p = torch.distributions.Normal(mean, std).log_prob(u) - torch.log(1 - x.pow(2) + 1e-6)
-        return x, log_p.sum(-1)                                            # (B, N_PRIM, N_PARAM), (B, N_PRIM)
+        return x, log_p.sum(-1)                                            # (B, n_prim, N_PARAM), (B, n_prim)
 
 
 class QNet(nn.Module):
     """Q(s, [one_hot(a), x])"""
 
-    def __init__(self, obs_dim, hidden=(256, 256)):
+    def __init__(self, obs_dim, n_types, hidden=(256, 256)):
         super().__init__()
-        self.net = mlp(obs_dim + N_PRIM + N_PARAM, 1, hidden)
+        self.net = mlp(obs_dim + n_types + N_PARAM, 1, hidden)
 
     def forward(self, obs, action):
         return self.net(torch.cat([obs, action], dim=-1)).squeeze(-1)
 
 
-def all_actions(x):
-    """[one_hot(a), x_a] for every primitive a: (B, N_PRIM, N_PARAM) -> (B, N_PRIM, N_PRIM + N_PARAM)"""
-    eye = torch.eye(N_PRIM, device=x.device).expand(x.shape[0], N_PRIM, N_PRIM)
-    return torch.cat([eye, x], dim=-1)
-
-
 class ReplayBuffer:
-    def __init__(self, obs_dim, size):
+    def __init__(self, obs_dim, act_dim, size):
         self.obs = np.zeros((size, obs_dim), np.float32)
         self.next_obs = np.zeros((size, obs_dim), np.float32)
-        self.act = np.zeros((size, N_PRIM + N_PARAM), np.float32)
+        self.act = np.zeros((size, act_dim), np.float32)
         self.rew = np.zeros(size, np.float32)
         self.done = np.zeros(size, np.float32)  # 1 only for a true terminal state, not for a time-limit truncation
         self.size, self.n, self.i = size, 0, 0
@@ -93,7 +88,7 @@ class ReplayBuffer:
 class HybridSAC:
     def __init__(self, obs_dim, lr=3e-4, gamma=0.99, tau=0.005, batch_size=256, buffer_size=300_000,
                  hidden=(256, 256), high_ent_steps=50_000, one_hot_factor=0.5, reward_scale=1.0, 
-                 backup_entropy=True, seed=0):
+                 backup_entropy=True, prim_names=PRIMITIVES, seed=0):
         torch.manual_seed(seed)
         np.random.seed(seed)
         self.obs_dim, self.gamma, self.tau, self.batch_size = obs_dim, gamma, tau, batch_size
@@ -101,8 +96,14 @@ class HybridSAC:
         self.hidden = hidden
         self.backup_entropy = backup_entropy
 
-        self.policy = HybridPolicy(obs_dim, hidden)
-        self.q1, self.q2 = QNet(obs_dim, hidden), QNet(obs_dim, hidden)
+        self.prim_names = list(prim_names)
+        self.n_prim = len(self.prim_names)
+        self.types = list(dict.fromkeys(self.prim_names))  # what the critic sees: all grasp heads share one Q
+        self.type_map = torch.eye(len(self.types))[[self.types.index(n) for n in self.prim_names]]  # (n_prim, n_types)
+        self.grasp_idx = [i for i, n in enumerate(self.prim_names) if n == "grasp"]
+
+        self.policy = HybridPolicy(obs_dim, self.n_prim, hidden)
+        self.q1, self.q2 = QNet(obs_dim, len(self.types), hidden), QNet(obs_dim, len(self.types), hidden)
         self.q1_targ, self.q2_targ = copy.deepcopy(self.q1), copy.deepcopy(self.q2)
         for p in [*self.q1_targ.parameters(), *self.q2_targ.parameters()]:
             p.requires_grad_(False)
@@ -115,10 +116,10 @@ class HybridSAC:
 
         # entropy targets as in MAPLE's robosuite_launcher (high_init_ent): almost uniform primitive choice at first
         self.high_ent_steps = high_ent_steps
-        self.target_s_init, self.target_p_init = 0.97 * np.log(N_PRIM), 0.0
-        self.target_s_later, self.target_p_later = one_hot_factor * np.log(N_PRIM), -float(N_PARAM)
+        self.target_s_init, self.target_p_init = 0.97 * np.log(len(self.types)), 0.0
+        self.target_s_later, self.target_p_later = one_hot_factor * np.log(len(self.types)), -float(N_PARAM)
 
-        self.buffer = ReplayBuffer(obs_dim, buffer_size)
+        self.buffer = ReplayBuffer(obs_dim, self.n_prim + N_PARAM, buffer_size)
 
     def entropy_targets(self, step):
         if step < self.high_ent_steps:
@@ -138,22 +139,32 @@ class HybridSAC:
             a = torch.distributions.Categorical(logits=logits).sample()
             x, _ = self.policy.sample_params(mean, std)
         x_a = x[torch.arange(len(a)), a]
-        action = torch.cat([F.one_hot(a, N_PRIM).float(), x_a], dim=-1).numpy()
+        action = torch.cat([F.one_hot(a, self.n_prim).float(), x_a], dim=-1).numpy()
         return (action[0] if single else action), None
 
-    @staticmethod
-    def random_action(n):
-        a = np.random.randint(0, N_PRIM, n)
-        return np.concatenate([np.eye(N_PRIM)[a], np.random.uniform(-1, 1, (n, N_PARAM))], axis=1).astype(np.float32)
+    def random_action(self, n):
+        """uniform over the kinds (grasp/reach/open) first, then over the heads of that kind"""
+        groups = [[i for i, p in enumerate(self.prim_names) if p == t] for t in self.types]
+        a = np.array([np.random.choice(groups[np.random.randint(len(groups))]) for _ in range(n)])
+        return np.concatenate([np.eye(self.n_prim)[a], np.random.uniform(-1, 1, (n, N_PARAM))],
+                              axis=1).astype(np.float32)
+    
+    def _critic_act(self, act):
+        """env action [one_hot(choice), x] -> critic input [one_hot(kind), x]"""
+        return torch.cat([act[..., :self.n_prim] @ self.type_map, act[..., self.n_prim:]], dim=-1)
 
+    def _all_actions(self, x):
+        """critic input for every choice: (B, n_prim, N_PARAM) -> (B, n_prim, n_types + N_PARAM)"""
+        return torch.cat([self.type_map.expand(x.shape[0], -1, -1), x], dim=-1)
+    
     def _expected(self, obs, q_nets):
-        """everything summed over primitives with pi_s: values (B, N_PRIM) and policy quantities"""
+        """everything summed over primitives with pi_s: values (B, n_prim) and policy quantities"""
         logits, mean, std = self.policy(obs)
         probs, log_probs = F.softmax(logits, -1), F.log_softmax(logits, -1)
         x, log_p_x = self.policy.sample_params(mean, std)
-        acts = all_actions(x)
-        obs_rep = obs.unsqueeze(1).expand(-1, N_PRIM, -1)
-        q = torch.min(q_nets[0](obs_rep, acts), q_nets[1](obs_rep, acts))   # (B, N_PRIM)
+        acts = self._all_actions(x)
+        obs_rep = obs.unsqueeze(1).expand(-1, self.n_prim, -1)
+        q = torch.min(q_nets[0](obs_rep, acts), q_nets[1](obs_rep, acts))   # (B, n_prim)
         return probs, log_probs, log_p_x, q
 
     def update(self, step):
@@ -166,7 +177,8 @@ class HybridSAC:
             soft_q = q2_next - alpha_s * lp2 - alpha_p * lpx2 if self.backup_entropy else q2_next
             v_next = (p2 * soft_q).sum(-1)
             y = self.reward_scale * b["rew"] + self.gamma * (1 - b["done"]) * v_next
-        q1_pred, q2_pred = self.q1(b["obs"], b["act"]), self.q2(b["obs"], b["act"])
+        act = self._critic_act(b["act"])
+        q1_pred, q2_pred = self.q1(b["obs"], act), self.q2(b["obs"], act)
         q_loss = F.mse_loss(q1_pred, y) + F.mse_loss(q2_pred, y)
         self.q_opt.zero_grad()
         q_loss.backward()
@@ -193,14 +205,26 @@ class HybridSAC:
                 for p, pt in zip(net.parameters(), targ.parameters()):
                     pt.mul_(1 - self.tau).add_(self.tau * p)
 
-        return {"train/q_loss": q_loss.item(), "train/pi_loss": pi_loss.item(),
-                "train/alpha_s": alpha_s.item(), "train/alpha_p": alpha_p.item(),
-                "train/entropy_s": ent_s.item(), "train/entropy_p": ent_p.item(),
-                "train/target_entropy_s": target_s, "train/q_mean": q1_pred.mean().item(),
-                **{f"train/pi_{n}": probs[:, i].mean().item() for i, n in enumerate(("grasp", "reach", "open"))}}
+        stats = {"train/q_loss": q_loss.item(), "train/pi_loss": pi_loss.item(),
+            "train/alpha_s": alpha_s.item(), "train/alpha_p": alpha_p.item(),
+            "train/entropy_s": ent_s.item(), "train/entropy_p": ent_p.item(),
+            "train/target_entropy_s": target_s, "train/q_mean": q1_pred.mean().item()}
+        
+        for t in self.types:
+            stats[f"train/pi_{t}"] = probs[:, [i for i, p in enumerate(self.prim_names) if p == t]].sum(-1).mean().item()
+        if len(self.grasp_idx) > 1:
+            for h, i in enumerate(self.grasp_idx):
+                stats[f"train/pi_grasp_head{h}"] = probs[:, i].mean().item()
+            with torch.no_grad():  # do the heads aim at different places? 0 = collapsed, a slot spacing (6 cm) = 0.46
+                _, mean, _ = self.policy(b["obs"])
+                y = torch.tanh(mean[:, self.grasp_idx, 1])
+                stats["train/grasp_head_spread_y"] = (y.max(-1).values - y.min(-1).values).mean().item()
+        return stats
 
+    
     def save(self, path):
         torch.save({"obs_dim": self.obs_dim, "hidden": self.hidden,
+                    "prim_names": self.prim_names,
                     "policy": self.policy.state_dict(), "q1": self.q1.state_dict(), "q2": self.q2.state_dict(),
                     "log_alpha_s": self.log_alpha_s.detach(), "log_alpha_p": self.log_alpha_p.detach()}, path)
 
@@ -208,7 +232,8 @@ class HybridSAC:
     def load(cls, path):
         """for evaluation: restores the networks and temperatures (not the replay buffer or the optimizers)"""
         ckpt = torch.load(path, weights_only=True)
-        agent = cls(ckpt["obs_dim"], hidden=tuple(ckpt["hidden"]), buffer_size=1)
+        agent = cls(ckpt["obs_dim"], hidden=tuple(ckpt["hidden"]), prim_names=ckpt.get("prim_names", PRIMITIVES),
+                    buffer_size=1)
         agent.policy.load_state_dict(ckpt["policy"])
         agent.q1.load_state_dict(ckpt["q1"])
         agent.q2.load_state_dict(ckpt["q2"])

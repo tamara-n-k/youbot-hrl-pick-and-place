@@ -21,10 +21,16 @@ WS_LOW, WS_HIGH = np.array([0.82, 0.22, CUBE_Z]), np.array([0.98, 0.48, 0.16])  
 OBS_LOW, OBS_HIGH = np.array([0.40, 0.00, 0.10]), np.array([1.00, 0.70, 0.60])  # observations
 
 
+def primitive_names(grasp_heads=1):
+    """discrete choices of the hybrid policy: all grasp heads run the same grasp primitive"""
+    return ["grasp"] * grasp_heads + ["reach", "open"]
+
+
 class YouBotPnPEnv(gym.Env):
     metadata = {"render_modes": []}
 
-    def __init__(self, n_cubes=1, variant="random", curriculum=False, time_obs=False, snap_grasp_aff=False):        
+    def __init__(self, n_cubes=1, variant="random", curriculum=False, time_obs=False, snap_grasp_aff=False,
+                 grasp_heads=1):
         self.cubes = CUBES[:n_cubes]
         self.variant = variant
         self.curriculum = curriculum
@@ -42,7 +48,9 @@ class YouBotPnPEnv(gym.Env):
             "open":  Open(self.task, self.cubes, self._unplaced, self._held_cube, lift=True, goal_of=goal_of),
         }
 
-        self.action_space = spaces.Box(-1.0, 1.0, (7,), np.float32)
+        self.prim_names = primitive_names(grasp_heads)  # discrete choices, e.g. grasp x3, reach, open
+        self.n_prim = len(self.prim_names)
+        self.action_space = spaces.Box(-1.0, 1.0, (self.n_prim + 4,), np.float32)
         obs_dim = 9 * n_cubes + 7 + int(time_obs)
         self.observation_space = spaces.Box(-np.inf, np.inf, (obs_dim,), np.float32)
 
@@ -65,8 +73,9 @@ class YouBotPnPEnv(gym.Env):
     def step(self, action):
         # runs one whole primitive and returns the result
         action = np.clip(action, -1, 1)
-        name = ["grasp", "reach", "open"][int(np.argmax(action[:3]))]
-        target = self._to_workspace(action[3:])       # map p1-p4 to x, y, z, yaw
+        choice = int(np.argmax(action[:self.n_prim]))  # which head; several heads can run the same primitive
+        name = self.prim_names[choice]
+        target = self._to_workspace(action[self.n_prim:])  # map p1-p4 to x, y, z, yaw
 
         aff = self._affordance(name, target)          # before the robot moves
         success, sim_time = self.primitives[name].execute(target)
@@ -76,8 +85,8 @@ class YouBotPnPEnv(gym.Env):
         reward = self._task_reward(success) - LAMBDA * (1 - aff)
         terminated = self._all_placed() or self._cube_lost()
         truncated = self.n_steps >= self.max_steps
-        info = {"primitive": name, "success": success, "aff": aff, "sim_time": sim_time,
-        "is_success": self._all_placed()}
+        info = {"primitive": name, "choice": choice, "success": success, "aff": aff, "sim_time": sim_time,
+                "is_success": self._all_placed()}
         return self._obs(), reward, terminated, truncated, info
 
     def _is_placed(self, cube):

@@ -16,6 +16,7 @@ import torch
 from stable_baselines3.common.vec_env import SubprocVecEnv
 from torch.utils.tensorboard import SummaryWriter
 
+from youbot_pnp.rl.env import primitive_names
 from youbot_pnp.rl.hybrid_sac import HybridSAC
 from youbot_pnp.scripts.train_sac import EVAL_SEEDS, PRIMITIVES, RUNS_DIR, make_env
 
@@ -61,6 +62,8 @@ def main():
                         help="step count in the observation and time-limit truncation as terminal (Pardo et al. 2018)")
     parser.add_argument("--snap-grasp-aff", action="store_true",
                         help="grasp affordance 1 inside the 2 cm snap and a steep drop outside (instead of 5 mm, 10/m)")
+    parser.add_argument("--grasp-heads", type=int, default=1,
+                        help="Gaussian heads for grasp, chosen by the task policy (mixture actor; 1 = off)")
     parser.add_argument("--batch-size", type=int, default=256)
     parser.add_argument("--eval-every", type=int, default=5_000, help="primitive steps between evaluations")
     parser.add_argument("--seed", type=int, default=0)
@@ -73,17 +76,17 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     (out / "config.json").write_text(json.dumps(vars(args), indent=2))
 
-    envs = SubprocVecEnv([make_env(args.cubes, args.variant, curriculum=args.curriculum, time_obs=args.time_obs,
-                                   snap_grasp_aff=args.snap_grasp_aff) for _ in range(args.envs)],
-                         start_method="forkserver")
+    env_kwargs = dict(time_obs=args.time_obs, snap_grasp_aff=args.snap_grasp_aff, grasp_heads=args.grasp_heads)
+    envs = SubprocVecEnv([make_env(args.cubes, args.variant, curriculum=args.curriculum, **env_kwargs)
+                          for _ in range(args.envs)], start_method="forkserver")
     envs.seed(args.seed)
-    eval_env = make_env(args.cubes, args.variant, seeds=EVAL_SEEDS, time_obs=args.time_obs,
-                        snap_grasp_aff=args.snap_grasp_aff)()
+    eval_env = make_env(args.cubes, args.variant, seeds=EVAL_SEEDS, **env_kwargs)()
     obs = envs.reset()
 
     agent = HybridSAC(obs.shape[1], lr=args.lr, tau=args.tau, batch_size=args.batch_size,
                       high_ent_steps=args.high_ent_steps, one_hot_factor=args.one_hot_factor,
-                      reward_scale=args.reward_scale, backup_entropy=not args.no_backup_entropy, seed=args.seed)
+                      reward_scale=args.reward_scale, backup_entropy=not args.no_backup_entropy,
+                      prim_names=primitive_names(args.grasp_heads), seed=args.seed)
     writer = SummaryWriter(str(out / "tb"))
 
     ep_returns, ep_lengths, ep_success = (collections.deque(maxlen=100) for _ in range(3))
@@ -111,6 +114,9 @@ def main():
             prim["primitives/aff"].append(info["aff"])
             prim["primitives/failure_rate"].append(float(not info["success"]))
             prim[f"primitives/success_{name}"].append(float(info["success"]))
+            if args.grasp_heads > 1 and name == "grasp":  # which head was actually executed
+                for h in range(args.grasp_heads):
+                    prim[f"primitives/grasp_head{h}"].append(float(info["choice"] == h))
             for p in PRIMITIVES:
                 prim[f"primitives/chosen_{p}"].append(float(name == p))
             if "episode" in info:  # added by Monitor at the end of an episode
