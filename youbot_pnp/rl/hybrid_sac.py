@@ -163,7 +163,11 @@ class HybridSAC:
         obs_rep = obs_t.unsqueeze(1).expand(B, K, -1)
         act = torch.cat([kind, x], dim=-1)
         q = torch.min(self.q1(obs_rep, act), self.q2(obs_rep, act))     # (B, K)
-        return x[idx, q.argmax(-1)]
+        best = x[idx, q.argmax(-1)]
+        # select only grasp parameters by Q; reach/open keep the actor's mean (wide candidates find spurious reach maxima)
+        is_grasp = torch.tensor([self.prim_names[i] == "grasp" for i in a.tolist()])
+        best[~is_grasp] = torch.tanh(m[~is_grasp, 0])
+        return best
 
     def random_action(self, n):
         """uniform over the kinds (grasp/reach/open) first, then over the heads of that kind"""
