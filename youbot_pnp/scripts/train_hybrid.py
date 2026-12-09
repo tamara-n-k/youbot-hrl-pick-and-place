@@ -64,6 +64,10 @@ def main():
                         help="grasp affordance 1 inside the 2 cm snap and a steep drop outside (instead of 5 mm, 10/m)")
     parser.add_argument("--grasp-heads", type=int, default=1,
                         help="Gaussian heads for grasp, chosen by the task policy (mixture actor; 1 = off)")
+    parser.add_argument("--best-of-k", type=int, default=1,
+                        help="parameters chosen among K candidates by Q, in data collection and evaluation (1 = off)")
+    parser.add_argument("--cand-std-scale", type=float, default=1.0,
+                        help="spread of the best-of-K candidates relative to the actor's std")
     parser.add_argument("--batch-size", type=int, default=256)
     parser.add_argument("--eval-every", type=int, default=5_000, help="primitive steps between evaluations")
     parser.add_argument("--seed", type=int, default=0)
@@ -86,7 +90,8 @@ def main():
     agent = HybridSAC(obs.shape[1], lr=args.lr, tau=args.tau, batch_size=args.batch_size,
                       high_ent_steps=args.high_ent_steps, one_hot_factor=args.one_hot_factor,
                       reward_scale=args.reward_scale, backup_entropy=not args.no_backup_entropy,
-                      prim_names=primitive_names(args.grasp_heads), seed=args.seed)
+                      prim_names=primitive_names(args.grasp_heads), n_candidates=args.best_of_k,
+                      cand_std_scale=args.cand_std_scale, seed=args.seed)
     writer = SummaryWriter(str(out / "tb"))
 
     ep_returns, ep_lengths, ep_success = (collections.deque(maxlen=100) for _ in range(3))

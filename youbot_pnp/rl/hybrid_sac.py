@@ -88,13 +88,15 @@ class ReplayBuffer:
 class HybridSAC:
     def __init__(self, obs_dim, lr=3e-4, gamma=0.99, tau=0.005, batch_size=256, buffer_size=300_000,
                  hidden=(256, 256), high_ent_steps=50_000, one_hot_factor=0.5, reward_scale=1.0, 
-                 backup_entropy=True, prim_names=PRIMITIVES, seed=0):
+                 backup_entropy=True, prim_names=PRIMITIVES, n_candidates=1, cand_std_scale=1.0, seed=0):
         torch.manual_seed(seed)
         np.random.seed(seed)
         self.obs_dim, self.gamma, self.tau, self.batch_size = obs_dim, gamma, tau, batch_size
         self.reward_scale = reward_scale
         self.hidden = hidden
         self.backup_entropy = backup_entropy
+        self.n_candidates = n_candidates      # > 1: parameters chosen among K candidates by Q (best-of-K)
+        self.cand_std_scale = cand_std_scale  # spread of the candidates relative to the actor's std
 
         self.prim_names = list(prim_names)
         self.n_prim = len(self.prim_names)
@@ -139,8 +141,29 @@ class HybridSAC:
             a = torch.distributions.Categorical(logits=logits).sample()
             x, _ = self.policy.sample_params(mean, std)
         x_a = x[torch.arange(len(a)), a]
+        if self.n_candidates > 1:
+            x_a = self._best_of_k(obs_t, a, mean, std)
         action = torch.cat([F.one_hot(a, self.n_prim).float(), x_a], dim=-1).numpy()
         return (action[0] if single else action), None
+
+    @torch.no_grad()
+    def _best_of_k(self, obs_t, a, mean, std):
+        """parameters for the chosen primitives a: the mean and K-1 samples, the one with the highest min(Q1, Q2)
+
+        Selection by Q over sampled candidates, as in QT-Opt; the actor training is unchanged. The candidates are
+        random, so even deterministic=True is no longer exactly repeatable.
+        """
+        B, K, idx = len(a), self.n_candidates, torch.arange(len(a))
+        m = mean[idx, a].unsqueeze(1)                                   # (B, 1, N_PARAM), pre-tanh
+        s = self.cand_std_scale * std[idx, a].unsqueeze(1)
+        u = m + s * torch.randn(B, K, N_PARAM)
+        u[:, 0] = m[:, 0]                                               # candidate 0 is the mean
+        x = torch.tanh(u)                                               # (B, K, N_PARAM)
+        kind = self.type_map[a].unsqueeze(1).expand(B, K, -1)           # the critic sees the kind, not the head
+        obs_rep = obs_t.unsqueeze(1).expand(B, K, -1)
+        act = torch.cat([kind, x], dim=-1)
+        q = torch.min(self.q1(obs_rep, act), self.q2(obs_rep, act))     # (B, K)
+        return x[idx, q.argmax(-1)]
 
     def random_action(self, n):
         """uniform over the kinds (grasp/reach/open) first, then over the heads of that kind"""
