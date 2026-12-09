@@ -18,11 +18,15 @@ Each step is labelled from the state before it (held cube, held cube already at 
   open_empty         open with nothing in the hand
   drop_off_goal      open while holding a cube that is not at its goal
 
-The observation size of the checkpoint decides whether the env gets the step count (--time-obs runs).
+The env options (time_obs, snap_grasp_aff, grasp_heads) come from the run's config.json; without one, the observation
+size of the checkpoint decides whether the env gets the step count (--time-obs runs). Best-of-K action selection
+(best_of_k, cand_std_scale) also comes from config.json; --best-of-k K overrides it as a what-if, without retraining.
 """
 
 import argparse
 import collections
+import json
+from pathlib import Path
 
 import numpy as np
 
@@ -63,7 +67,16 @@ def label(name, ok, held, held_at_goal, grasp_dist, base):
     return "useful" if held_at_goal else "drop_off_goal"
 
 
-def run_episode(agent, env, deterministic, grasp_dists):
+def run_env_kwargs(checkpoint, obs_dim, n_cubes):
+    """the env options the checkpoint was trained with, from config.json next to it (written by train_hybrid.py)"""
+    path = Path(checkpoint).parent / "config.json"
+    cfg = json.loads(path.read_text()) if path.exists() else {}
+    kwargs = {k: cfg[k] for k in ("time_obs", "snap_grasp_aff", "grasp_heads") if k in cfg}
+    kwargs.setdefault("time_obs", obs_dim == 9 * n_cubes + 8)  # runs from before config.json had the flag
+    return kwargs
+
+
+def run_episode(agent, env, deterministic, grasp_dists, head_stats):
     obs, _ = env.reset()
     base = env.unwrapped
     done, steps, info, term = False, [], {}, False
@@ -71,12 +84,14 @@ def run_episode(agent, env, deterministic, grasp_dists):
         held = base._held_cube()
         held_at_goal = held is not None and xy_dist(base.world.scene.cube_pos(held), base.cfg.goals[held]) < AT_GOAL
         action, _ = agent.predict(obs, deterministic=deterministic)
-        target = base._to_workspace(np.clip(action, -1, 1)[3:])  # the same mapping env.step uses
+        target = base._to_workspace(np.clip(action, -1, 1)[base.n_prim:])  # the same mapping env.step uses
         grasp_dist = min((xy_dist(base.world.scene.cube_pos(c), target) for c in base._unplaced()), default=np.inf)
         obs, _, term, trunc, info = env.step(action)
         lab = label(info["primitive"], info["success"], held, held_at_goal, grasp_dist, base)
         if info["primitive"] == "grasp" and held is None:
             grasp_dists[lab].append(grasp_dist)
+            if base.n_prim > 3:  # several grasp heads: how often does each one hit?
+                head_stats[info["choice"]].append(lab == "useful")
         steps.append(lab)
         done = term or trunc
     return dict(success=bool(info["is_success"]), placed=len(base.cubes) - len(base._unplaced()),
@@ -112,17 +127,25 @@ def main():
     parser.add_argument("--extra-seeds", type=int, default=80, help="unseen tasks in addition to the 20 eval tasks")
     parser.add_argument("--deterministic", action="store_true", help="argmax policy as in eval/ (default: stochastic)")
     parser.add_argument("--traces", type=int, default=4, help="failed episodes to print step by step")
+    parser.add_argument("--best-of-k", type=int, default=None, help="what-if: override K (default: the run's setting)")
+    parser.add_argument("--cand-std-scale", type=float, default=None, help="what-if: override the candidate spread")
     args = parser.parse_args()
 
     agent = HybridSAC.load(args.checkpoint)
-    time_obs = agent.obs_dim == 9 * args.cubes + 8
+    cfg_path = Path(args.checkpoint).parent / "config.json"
+    cfg = json.loads(cfg_path.read_text()) if cfg_path.exists() else {}
+    agent.n_candidates = args.best_of_k or cfg.get("best_of_k", 1)  # action selection, not saved in the checkpoint
+    agent.cand_std_scale = args.cand_std_scale or cfg.get("cand_std_scale", 1.0)
+    env_kwargs = run_env_kwargs(args.checkpoint, agent.obs_dim, args.cubes)
+    time_obs = env_kwargs["time_obs"]
     seeds = list(EVAL_SEEDS) + list(range(EXTRA_SEED0, EXTRA_SEED0 + args.extra_seeds))
-    env = make_env(args.cubes, args.variant, seeds=seeds, **({"time_obs": True} if time_obs else {}))()
+    env = make_env(args.cubes, args.variant, seeds=seeds, **env_kwargs)()
 
     grasp_dists = collections.defaultdict(list)
+    head_stats = collections.defaultdict(list)
     episodes = []
     for i in range(len(seeds)):
-        episodes.append(run_episode(agent, env, args.deterministic, grasp_dists))
+        episodes.append(run_episode(agent, env, args.deterministic, grasp_dists, head_stats))
         if (i + 1) % 20 == 0:
             print(f"  {i + 1}/{len(seeds)} episodes", flush=True)
     env.close()
@@ -130,7 +153,8 @@ def main():
     succ = [e for e in episodes if e["success"]]
     fail = [e for e in episodes if not e["success"]]
     n_eval = len(EVAL_SEEDS)
-    print(f"\n{args.checkpoint}  ({'deterministic' if args.deterministic else 'stochastic'}, time_obs={time_obs})")
+    print(f"\n{args.checkpoint}  ({'deterministic' if args.deterministic else 'stochastic'}, time_obs={time_obs}, "
+          f"best-of-K {agent.n_candidates} x std {agent.cand_std_scale})")
     print(f"episodes {len(episodes)}: success {len(succ)} ({len(succ) / len(episodes):.0%}), "
           f"on the {n_eval} eval tasks {sum(e['success'] for e in episodes[:n_eval])}/{n_eval}")
     if succ:
@@ -159,6 +183,10 @@ def main():
         v = 100 * np.array(v)
         print(f"  {k:18s} n={len(v):4d}  median {np.median(v):5.2f}  p10 {np.percentile(v, 10):5.2f}  "
               f"p90 {np.percentile(v, 90):5.2f}")
+
+    if head_stats:
+        print("\ngrasp heads (empty hand): " + ", ".join(
+            f"head {h}: {len(v)} grasps, {np.mean(v):.0%} hit" for h, v in sorted(head_stats.items())))
 
     if fail and args.traces:
         print("\nfailed traces (OK = useful step):")

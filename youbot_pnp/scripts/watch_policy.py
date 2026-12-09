@@ -31,9 +31,11 @@ def main():
     config_file = pathlib.Path(args.model).parent / "config.json"  # written by the training script
     config = json.loads(config_file.read_text()) if config_file.exists() else {}
     env = YouBotPnPEnv(n_cubes=args.cubes, variant=args.variant, time_obs=config.get("time_obs", False),
-                       snap_grasp_aff=config.get("snap_grasp_aff", False))
+                       snap_grasp_aff=config.get("snap_grasp_aff", False), grasp_heads=config.get("grasp_heads", 1))
     if args.model.endswith(".pt"):  # saved by train_hybrid.py; predict() has the same signature as SB3's
         model = HybridSAC.load(args.model)
+        model.n_candidates = config.get("best_of_k", 1)  # best-of-K is action selection, not saved in the checkpoint
+        model.cand_std_scale = config.get("cand_std_scale", 1.0)
     else:
         model = SAC.load(args.model, device="cpu")
     m = env.world.robot.model
@@ -56,8 +58,9 @@ def main():
                     obs, r, term, trunc, info = env.step(action)
                 ret += r
                 done = term or trunc
-                target = env._to_workspace(np.clip(action[3:], -1, 1))[:3]
-                print(f"  {info['primitive']:5s} target {np.round(target, 3)}  success {info['success']!s:5s}  "
+                target = env._to_workspace(np.clip(action[env.n_prim:], -1, 1))[:3]
+                head = info["choice"] if info["primitive"] == "grasp" and env.n_prim > 3 else ""
+                print(f"  {info['primitive'] + str(head):6s} target {np.round(target, 3)}  success {info['success']!s:5s}  "
                       f"aff {info['aff']:.2f}  reward {r:+.2f}")
             print(f"  return {ret:.2f}, solved {info['is_success']}")
 
