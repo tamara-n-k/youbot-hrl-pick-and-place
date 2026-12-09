@@ -1,6 +1,6 @@
-# SAC training on 1 cube: results and next steps
+# Training log: SAC and MAPLE-style hybrid SAC on 1 cube and 4 cubes
 
-Status as of 2026-12-02. Plan steps 5 ("training, quick version") and 6 ("training, MAPLE version") in [maple_adaptation_plan.md](maple_adaptation_plan.md).
+Status as of 2026-12-09. Plan steps 5 ("training, quick version") and 6 ("training, MAPLE version") in [maple_adaptation_plan.md](maple_adaptation_plan.md).
 
 ## Summary
 
@@ -12,6 +12,9 @@ Status as of 2026-12-02. Plan steps 5 ("training, quick version") and 6 ("traini
 - **Hybrid SAC on 1 cube (Runs 12–15).** To separate trainer problems from 4-cube problems, the hybrid trainer was run on the 1-cube task that SB3 solves. With MAPLE's entropy schedule and reward scale 1 (Run 12), it reached **0% evaluation success in 100k steps**; training success only began at about 95k. With reward scale 5 (Run 13) it reached **50% evaluation success at 10k steps**, faster than any earlier run, then collapsed: the forced high-entropy phase drove `alpha_s` from 1 to 46 and the mean Q-value to about 1,800, and grasp success fell from 0.84 to 0.16. Shortening the high-entropy phase to 10k steps (Run 14) kept the critic stable, but the policy then stopped finishing episodes (training success 65% at 13k, 3% at 20k): the entropy bonus in the critic target acted as a reward for staying alive. **With the entropy term removed from the critic target (Run 15), the hybrid trainer reached 100% evaluation success at 25k steps and held it at every evaluation up to 50k**, with the optimal episode length of 3. SB3 needed 65k steps. All three failures came from the entropy bonus in the critic target, not from the hybrid policy structure. See [Hybrid SAC on one cube](#hybrid-sac-on-one-cube-runs-1215).
 - **4 cubes with the fixed hybrid trainer (Run 16).** With Run 15's settings and the curriculum, training success rose to 74% in 150k steps, and the stochastic policy solves **42% of full 4-cube tasks** (100 tasks), the first 4-cube successes of any run, without demonstrations. The deterministic evaluation stays at 0%: wasted steps become loops that last until the step limit. A step-by-step analysis found two causes: grasp targets just outside the 2 cm snap, which the affordance hardly penalises (35 of 58 failures), and repeated reaches at the goal instead of `open` (22 of 58). No cube was lost, and no grasp inside the snap failed. Next: the step count in the observation (Run 17), then a grasp affordance matched to the snap (Run 18). See [Run 16](#run-16-4-cubes-fixed-trainer-curriculum).
 - **4 cubes: step count and snap-matched grasp affordance (Runs 17 and 18).** With the step count in the observation and truncation as terminal (Run 17), the reach-repeat loops largely disappeared and the deterministic policy solves **57% of 100 full 4-cube tasks**. With a grasp affordance that is 1 inside the snap and drops steeply outside (Run 18), it solves **78% deterministically** (17/20 evaluation tasks, 85% at the last evaluation), with 14.1 steps per success and no cube lost. Most remaining failures are loops of grasps aimed between two neighbouring cubes: the unimodal parameter head averages between equally good cubes, and never misses when only one cube is left. Widening the grasp snap to 3.5 cm raises the same policy to 90% without retraining. Next: a wider snap or an object-centric grasp, and a longer run. See [Runs 17 and 18](#run-17-step-count-in-the-observation).
+- **4 cubes: longer training and a mixture actor (Runs 19 and 22).** Training Run 18's configuration for 300k steps (Run 19) does not help: on 100 tasks its checkpoints solve 69–77% deterministically (`final.pt`: 76%, 13.1 steps per success), and 23 of 24 failures are again grasp-miss loops. With the snap widened to 3.5 cm, the same policy solves 96%. A mixture actor with three grasp heads that share one critic (Run 22) was meant to let each head settle on a different cube. The heads stayed within about 4 cm of each other and got identical probabilities, and the deterministic policy solves 75%, the same as before. Stochastically it solves 92%, and its successful deterministic episodes waste 4.5 reach repeats. See [Run 19](#run-19-run-18s-settings-for-300k-steps) and [Run 22](#run-22-mixture-actor-with-3-grasp-heads).
+- **4 cubes: best-of-K selection by the critic (Run 21).** The actor proposes 32 parameter candidates and the critic picks the one with the highest Q. A sweep of Q along the slot row shows that the critic is sharp: in 98% of the miss states its best position is inside a cube's snap, and it rates the actor's target about 7.5 below that cube. The averaging lies in the actor, which is also almost deterministic (standard deviation about 0.2 cm in y). Applied to Run 19's policy without retraining, best-of-K therefore helps only partly with candidates at 1–2 times the actor's spread (86–87%), but with a spread wide enough to reach the cubes it solves **94% (× 15) and 99% (× 30, 64 candidates)**. Trained with best-of-K (Run 21, spread × 1), the policy is worse: 57% deterministically, with reach-repeat loops returning. Retraining only the actor's grasp head offline against the frozen critic, with a Greedy Actor-Critic update or with SAC's own update, fits the training states (95% of targets on a cube) but leaves the deterministic success at 72%: the actor does not generalise the critic's choice to the states it visits. Next: confirm the selection by the critic (wide or fixed-grid best-of-K) on more evaluations and seeds. See [Run 21](#run-21-best-of-k-parameter-selection-by-the-critic).
+- **4 cubes: two more seeds (Runs 24 and 25).** Run 18's settings with seeds 1 and 2 solve **64% and 81%** of 100 tasks deterministically (seed 0: 78%), with the same grasp-miss loops. Wide best-of-K on all primitives does not carry over from Run 19: on these 150k policies it also widens reach and the critic picks bad reach targets (up to 20 lost cubes, Run 24 drops to 48%). **Applied to grasp only, the selection lifts all policies: 98%, 88% and 91% for seeds 0, 1 and 2, and 100% for Run 19**, with no cube lost. See [Runs 24 and 25](#runs-24-and-25-run-18s-settings-with-seeds-1-and-2).
 - **Primitive modifications (B, C, D, Run 4).** Reach verification (B), the Open held-object check (C) and their combination (D) all finished at 70%, and a larger combined implementation (Run 4) reached only 35%. These runs used the old environment, so their negative result applies to it. The original `primitives.py`, `env.py` and `check_primitives.py` were restored from commit `5cd8bda`.
 - **Caveats.** One training seed and 20 evaluation episodes. With 20/20 successes the 95% lower confidence bound is about 84%. Confirm with more evaluation seeds and additional training seeds before claiming a perfect result (see [Next steps](#next-steps)).
 
@@ -911,6 +914,8 @@ In this order, one change at a time:
 5. **Against the averaged grasp targets** (*added after Run 18*), in order of cost:
    - **Wider grasp snap (3.5 cm)**, as an env option, retrained. The what-if test gives 90% deterministic without retraining. It hides the averaging rather than solving it.
    - ~~**Run 18's settings for 300k steps.**~~ Done (Run 19): peaks at 84% deterministic (mean over 150–200k), then declines slightly to 72% over 250–300k. Longer training alone does not remove the averaging (see [Run 19](#run-19-run-18s-settings-for-300k-steps)).
+   - ~~**Best-of-K selection by the critic.**~~ Done (Run 21, K = 32): on Run 19's `final.pt` without retraining it raises the deterministic success from 76% to 86–87% at the actor's spread, and to 94–99% with a spread of 15–30 times, wide enough to reach the cubes. The critic has sharp peaks at the cubes; the actor's mean averages between them. Trained with it, the policy is worse (57%) (see [Run 21](#run-21-best-of-k-parameter-selection-by-the-critic)).
+   - ~~**Mixture actor (several grasp heads).**~~ Done (Run 22, 3 heads): the heads stay within about 4 cm of each other and do not separate onto different cubes; 75% deterministic (see [Run 22](#run-22-mixture-actor-with-3-grasp-heads)).
    - **Object-centric grasp:** the discrete head chooses the cube (grasp becomes 4 discrete options, plus `reach` and `open`), and the continuous parameters become an offset and yaw relative to that cube. The choice between equally good cubes then moves into the categorical policy, which can represent several modes. This matters more for `occupied` and `swap`, where the order counts. It deviates further from MAPLE's purely parametric primitives.
 6. **A placement bonus** if reach repeats remain: today `open` at the goal earns only +0.25, because a held cube at its goal already has potential 0.75. After Run 18 they cause 4 of 22 deterministic failures.
 7. **Oracle demonstrations in the replay buffer, RLPD-style** (now only to speed up learning: Run 16 shows that the placements can be chained without them) (Ball et al. 2023): a separate demonstration buffer filled by `check_oracle.py`'s `oracle_step` through `env.step()`, 50% of every batch drawn from it, and LayerNorm in the critic. Proposed with **single-placement demonstrations** (k = 1 episodes), so that RL still has to learn to chain the four placements. This changes the claim from "learned from scratch" to "RL from demonstrations"; a behaviour-cloning baseline on the same demonstrations is needed to show what RL adds. If it is not enough, add Nair et al.'s (2018) Q-filtered behaviour-cloning term to the actor loss.
@@ -1118,7 +1123,7 @@ From `maple/scripts/train.py`, `maple/launchers/robosuite_launcher.py` and Table
 
 The affordance is kept as a penalty on purpose. A positive per-step bonus combined with bootstrapped truncations would make ending an episode (that is, succeeding) less attractive (the same effect that the entropy bonus had in Run 14), and a 6 cm reach radius would give full affordance at the 5 cm where Run 11's reach head stopped, removing the gradient into the 3 cm snap zone.
 
-## Four cubes with the fixed hybrid trainer (Runs 16–19)
+## Four cubes with the fixed hybrid trainer (Runs 16–22)
 
 ### Run 16: 4 cubes, fixed trainer, curriculum
 
@@ -1402,24 +1407,328 @@ The best evaluation was 90% deterministic, at 165k (stochastic also 90%) and at 
 - **The first 150k agree with Run 18.** Both runs average 60–62% deterministic over 100–150k. Run 18's final 85% at 150k was at the upper end of that range.
 - **Deterministic episodes became shorter** (evaluation length 16–17 steps at 150–200k, 14–15 at 250–300k), so the policy wastes fewer steps when it succeeds.
 
-`analyze_failures.py` has not yet been run on Run 19. It would show whether the grasps aimed between two cubes are still the main failure at 300k, which decides whether a longer run can replace the object-centric grasp.
+`analyze_failures.py` on several Run 19 checkpoints, the same 100 tasks as for Runs 17 and 18:
 
-### What Runs 16–19 show together
+| Run 19 checkpoint | Deterministic | On the 20 eval tasks | Steps per success |
+|---|---:|---:|---:|
+| 150k (`hybrid_150000_steps.pt`) | 69% | 16/20 | 15.8 |
+| 165k (`best_model.pt`, 90% in its evaluation) | 74% | 18/20 | 15.9 |
+| 200k (`hybrid_200000_steps.pt`) | 77% | 16/20 | 16.1 |
+| 300k (`final.pt`) | **76%** | 17/20 | **13.1** |
+| 300k (`final.pt`), stochastic | 78% | 17/20 | 15.1 |
+| 300k (`final.pt`), grasp snap widened to 3.5 cm (what-if, no retraining) | **96%** | 19/20 | 12.8 |
 
-| | Run 16 | Run 17 (+ time-obs) | Run 18 (+ snap affordance) | Run 19 (Run 18, 300k) |
+- **On 100 tasks, Run 19 is no better than Run 18 (78%).** The 90% evaluation of `best_model.pt` was a lucky draw of the 20 tasks: on 100 tasks it solves 74%. Selecting the best model by a 20-task evaluation therefore picks noise.
+- **The episodes became more efficient.** Successful deterministic episodes take 13.1 steps (Run 18: 14.1, minimum 12), with only 0.6 reach repeats and 0.4 grasp misses each.
+- **The failures are almost exclusively grasp-miss loops:** 23 of 24 deterministic failures are loops of at least 4 grasp misses (median 2.6 cm from the nearest cube), 15 misses per failed episode. No cube was lost.
+- **With a 3.5 cm snap the same policy solves 96%** (Run 18's `final.pt`: 90%). The 300k policy knows the task; only the grasps between two cubes stop it.
+
+**Conclusion:** longer training does not remove the grasp averaging. A structural change to the grasp is needed (see [Next experiments for 4 cubes](#next-experiments-for-4-cubes) and `docs/grasp_improvement_guide.md`).
+
+### Run 22: mixture actor with 3 grasp heads
+
+Run directory: `runs/run22_hybrid_4cube_3heads` (with `config.json`, log `runs/run22.log`) · Script: `train_hybrid.py` · 150k steps, 4 environments, `fixed_goals`, curriculum, seed 0 · Wall time about 3.8 h (fps 11.0) · Code: uncommitted changes on top of commit `99d287b` (`--grasp-heads`)
+
+```bash
+python youbot_pnp/scripts/train_hybrid.py --cubes 4 --variant fixed_goals --curriculum --envs 4 \
+    --steps 150000 --reward-scale 5 --high-ent-steps 10000 --no-backup-entropy --time-obs --snap-grasp-aff \
+    --grasp-heads 3 --name run22_hybrid_4cube_3heads
+```
+
+Run 20 (wider snap) has not been trained; the number is reserved in `docs/grasp_improvement_guide.md`. Run 21 (best-of-K) was trained after Run 22, see [Run 21](#run-21-best-of-k-parameter-selection-by-the-critic).
+
+#### Design
+
+Run 18's settings, but with a mixture actor (option 2b in `docs/grasp_improvement_guide.md`). The discrete head chooses among 5 entries instead of 3: three grasp heads, `reach` and `open`. Each grasp head has its own tanh-Gaussian over (x, y, z, yaw), and all three run the same grasp primitive. The critic sees only the primitive kind (one-hot over grasp, reach, open), so all heads share one Q(s, grasp, x). The entropy targets still use log 3. Random warm-up actions choose the kind uniformly, then a head.
+
+The idea: when two cubes are equally good, each head can settle on a different cube, and the discrete policy chooses between them, instead of one Gaussian averaging between them.
+
+- **Confirmed if:** the heads separate by at least one slot (6 cm, `grasp_head_spread_y` ≥ 0.46), their probabilities differ by state, and the deterministic grasp-miss loops disappear (well above 78% on 100 tasks).
+- **Refuted if:** the heads stay together and the deterministic success stays at Run 18's level.
+
+New logs: `train/pi_grasp_head{0,1,2}` (policy probability of each head), `train/grasp_head_spread_y` (y range of the three head means, in action units; 1 unit ≈ 13 cm) and `primitives/grasp_head{0,1,2}` (share of executed grasps). `analyze_failures.py` reports the hit rate per head.
+
+**Not a clean ablation of Run 18.** With 5 entries, the entropy of a uniform choice is ln 5 = 1.61, above the high-entropy target of 0.97 · ln 3 = 1.07. `alpha_s` therefore fell from the start, and the choice was not held near uniform over the three kinds. A fix that measures the entropy over the kinds (summing the head probabilities) was proposed but not applied in this run.
+
+#### Result
+
+| Steps | Training success | Training ep. length | Eval success (det.) | Eval success (stoch.) | `q_mean` | `q_loss` | `alpha_s` | `success_grasp` | `aff` | head spread y |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10k | 1% | 19.9 | 0% | 0% | −27 | 13 | 0.6 | 0.26 | 0.76 | 0.08 |
+| 30k | 19% | 17.5 | 0% | 0% | −1 | 23 | 1.1 | 0.30 | 0.86 | 0.19 |
+| 50k | 29% | 16.6 | 0% | 0% | 1 | 34 | 1.3 | 0.35 | 0.81 | 0.25 |
+| 70k | 54% | 14.2 | 0% | 5% | 7 | 50 | 0.9 | 0.45 | 0.87 | 0.28 |
+| 90k | 75% | 12.9 | 25% | 40% | 14 | 59 | 0.9 | 0.46 | 0.85 | 0.29 |
+| 110k | 93% | 11.7 | 55% | 60% | 23 | 54 | 1.0 | 0.66 | 0.95 | 0.29 |
+| 130k | 90% | 12.6 | 45% | 80% | 30 | 46 | 1.0 | 0.61 | 0.92 | 0.29 |
+| 150k | **98%** | 11.2 | **65%** | **85%** | 36 | 36 | 1.0 | 0.90 | 0.98 | 0.26 |
+
+The last 10 deterministic evaluations (105–150k) average 57% (Run 18: 62%), the stochastic ones 74% (Run 18: 66%). `best_model.pt` is the 140k model (70% deterministic).
+
+**Training and evaluation success differ widely here** (98% against 65% at 150k). Training success averages the last 100 training episodes, which use the curriculum (on average 2.5 cubes to move) and the stochastic policy. The evaluation always has 4 cubes and uses the deterministic policy. Only the evaluation and `analyze_failures` measure the task.
+
+**Primitive choice.** Between 10k and 30k, `reach` took 74–87% of the choices and `open` only 0–4% (Run 18: 32–71% and 8–29%). `open` recovered to 20–22% from about 90k on (Run 18: 24%).
+
+**The heads did not specialise:**
+
+| | 30k | 50k | 75k | 100k | 125k | 150k |
+|---|---:|---:|---:|---:|---:|---:|
+| `grasp_head_spread_y` (mean over 5k) | 0.18 | 0.24 | 0.28 | 0.29 | 0.28 | 0.26 |
+| ≈ spread in cm | 2.4 | 3.2 | 3.7 | 3.8 | 3.7 | 3.4 |
+| `pi_grasp_head0 / 1 / 2` | 0.13 / 0.13 / 0.13 | 0.10 / 0.10 / 0.10 | 0.10 / 0.10 / 0.10 | 0.10 / 0.10 / 0.10 | 0.11 / 0.11 / 0.11 | 0.11 / 0.11 / 0.11 |
+| Executed share of head 0 / 1 / 2 | 0.34 / 0.32 / 0.33 | 0.34 / 0.34 / 0.33 | 0.33 / 0.34 / 0.33 | 0.35 / 0.33 / 0.32 | 0.35 / 0.31 / 0.33 | 0.35 / 0.32 / 0.33 |
+
+The head means stayed within about 3.8 cm of each other, less than the 6 cm slot spacing, and the discrete policy gave the three heads identical probabilities over the whole run.
+
+`analyze_failures.py` on `final.pt`, the same 100 tasks:
+
+| | Run 18 det. | Run 19 det. (300k) | **Run 22 deterministic** | Run 22 stochastic |
 |---|---:|---:|---:|---:|
-| Eval at 150k, deterministic (20 tasks) | 0% | 50% (best 70%) | **85%** | 80% |
-| Eval at 150k, stochastic (20 tasks) | – | 65% | 80% | 80% |
-| Eval at 300k, deterministic (20 tasks) | – | – | – | 85% (best 90% at 165k) |
-| Mean of the last 10 evaluations, deterministic | 0% | 54% | 62% | 72% |
-| `analyze_failures`, deterministic (100 tasks) | 0% | 57% | **78%** | not run |
-| `analyze_failures`, stochastic (100 tasks) | 42% | 59% | 80% | not run |
-| Training success at 150k (Run 19: 300k) | 74% | 88% | 85% | 82% (90%) |
+| Solved | 78% | 76% | **75%** | **92%** |
+| On the 20 evaluation tasks | 17/20 | 17/20 | 13/20 | 19/20 |
+| Steps per successful episode (minimum 12) | 14.1 | 13.1 | **18.1** | 15.9 |
+| Reach repeats per successful episode | 1.8 | 0.6 | **4.5** | 2.5 |
+| Grasp misses (2–6 cm) per failed episode | 12.5 | 15.4 | 11.3 | 9.0 |
+| Failures that are loops of ≥ 4 grasp misses | 18 of 22 | 23 of 24 | 20 of 25 | 6 of 8 |
+| Median distance of missed grasps | 2.9 cm | 2.6 cm | 2.7 cm | 2.9 cm |
+| Hit rate of head 0 / 1 / 2 (empty hand) | – | – | 49% / 52% / 42% | 67% / 72% / 67% |
+| Cubes lost | 0 | 0 | 0 | 0 |
 
-1. **Each of the two changes did what it was designed for.** The step count removed the reach-repeat loops; the snap-matched affordance made grasps more precise.
+- **The hypothesis is refuted.** The deterministic policy solves 75%, the same as Runs 18 and 19, and the failures are the same grasp-miss loops at about 2.7 cm from a cube. All three heads miss about equally often, so none of them has settled on a cube.
+- **Why the heads stay together (interpretation).** All heads are trained on the same shared Q(s, grasp, x) from almost the same initialisation, so each one climbs to the same compromise point. Nothing in the loss rewards the heads for differing, and the discrete policy has no reason to prefer one of three nearly identical heads. The mixture gives the actor the capacity to be multimodal, but no incentive to use it.
+- **A new weakness: reach repeats.** Successful deterministic episodes contain 4.5 reach repeats before `open` (Run 19: 0.6), and take 18.1 steps out of 20. One more wasted step then ends the episode at the limit. This fits the early neglect of `open` (0–4% of choices up to 30k), which the kind-entropy fix would address, but a single run cannot prove the cause.
+- **Stochastically it is the best 4-cube policy so far** (92%, 19/20). Sampling among three similar heads and from their Gaussians breaks the loops more often. The deterministic policy is the target, so this does not change the conclusion.
+
+**Decision:** the mixture actor is not pursued further. The code stays: with `--grasp-heads 1` (default) the trainer behaves as in Runs 18–19. Next is best-of-K (option 2a), first as a test without retraining on Run 19's `final.pt`, then the object-centric grasp (option 3) if best-of-K does not help.
+
+### Run 21: best-of-K parameter selection by the critic
+
+Run directory: `runs/run21_hybrid_4cube_bestof32` (with `config.json`, log `runs/run21.log`) · Script: `train_hybrid.py` · 150k steps, 4 environments, `fixed_goals`, curriculum, seed 0 · Wall time about 3.5 h (fps 11.9) · Code: uncommitted changes on top of commit `ce1728a` (`--best-of-k`)
+
+```bash
+python youbot_pnp/scripts/train_hybrid.py --cubes 4 --variant fixed_goals --curriculum --envs 4 \
+    --steps 150000 --reward-scale 5 --high-ent-steps 10000 --no-backup-entropy --time-obs --snap-grasp-aff \
+    --best-of-k 32 --name run21_hybrid_4cube_bestof32
+```
+
+Run 21 was trained after Run 22; the numbering follows `docs/grasp_improvement_guide.md`.
+
+#### The concept
+
+So far, the actor decides the parameters alone. Deterministically it executes the mean of its tanh-Gaussian; stochastically it executes one sample. Best-of-K splits this into **propose** and **select**:
+
+1. The discrete head chooses the primitive as before (argmax or sample).
+2. For that primitive, the actor proposes K parameter vectors: its mean and K − 1 samples from its Gaussian, with the standard deviation multiplied by `cand_std_scale`.
+3. Both critics score every candidate, and the candidate with the highest min(Q1, Q2)(s, primitive, x) is executed.
+
+The actor training is unchanged: the actor is still fitted to the critic with one Gaussian. Only the action selection in `HybridSAC.predict` changes, which is used for data collection, evaluation, `analyze_failures.py` and `watch_policy.py` alike. This is selection by Q over sampled candidates, as in QT-Opt (Kalashnikov et al. 2018), which uses the cross-entropy method over Q instead of an actor.
+
+**Why it targets the averaged grasps.** A single Gaussian whose mean lies between two cubes still spreads its samples over both. The argmax over Q is not limited to one mode: if a sample lands near a cube and the critic rates that position above the midpoint, that sample is executed instead of the mean. Two conditions must hold:
+- **The candidates must reach the cubes.** The mean is about 3 cm from each cube, so the actor's standard deviation (times `cand_std_scale`) has to cover about that distance.
+- **The critic must be sharper than the actor.** Q(s, grasp, x) has to be clearly higher at a cube than at the midpoint. If the critic is itself smooth between the cubes, the mean wins again.
+
+**It also breaks loops.** The candidates are random even with `deterministic=True`, so a repeated miss does not repeat the same target.
+
+**What it costs in training.** Selecting the maximum of a noisy critic over K candidates also selects its overestimates (the optimiser's curse). Early in training, when Q is inaccurate, data collection then follows the critic's errors. The executed parameters also come from a different distribution than the actor's, and they explore less.
+
+#### Design
+
+Run 18's settings plus `--best-of-k 32` (`cand_std_scale` 1), for data collection and evaluation.
+
+- **Confirmed if:** the deterministic grasp-miss loops disappear, and the deterministic success on 100 tasks clearly exceeds Run 18's 78%.
+- **Separate test, without retraining:** best-of-32 applied to Run 19's `final.pt` shows whether the critic separates hits from misses, independently of the effect on training.
+
+#### Learning curve
+
+| Steps | Training success (Run 18) | Training ep. length | Eval success (det.) | Eval success (stoch.) | `q_mean` (Run 18) | `q_loss` | `alpha_s` | `success_grasp` | `aff` |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10k | 0% (2%) | 20.0 | 0% | 0% | −40 (−36) | 12 | 3.1 | 0.29 | 0.37 |
+| 30k | 7% (18%) | 19.0 | 0% | 0% | −16 (−12) | 39 | 2.2 | 0.30 | 0.76 |
+| 50k | 28% (45%) | 16.3 | 0% | 0% | −11 (−2) | 59 | 2.4 | 0.37 | 0.73 |
+| 70k | 41% (54%) | 15.1 | 0% | 5% | −6 (6) | 66 | 2.6 | 0.43 | 0.79 |
+| 90k | 55% (75%) | 14.2 | 0% | 10% | 1 (11) | 68 | 2.5 | 0.44 | 0.75 |
+| 110k | 71% (85%) | 12.9 | 45% | 55% | 8 (16) | 72 | 2.7 | 0.57 | 0.82 |
+| 130k | 76% (90%) | 12.0 | 45% | 55% | 13 (22) | 74 | 3.0 | 0.60 | 0.83 |
+| 150k | 87% (85%) | 11.5 | **65%** | **60%** | 18 (27) | 75 | 3.3 | 0.73 | 0.87 |
+
+TensorBoard values are means over ±1k steps. The last 10 evaluations (105–150k) average 45% deterministic (Run 18: 62%) and 52% stochastic (Run 18: 66%). The best evaluation was 70% deterministic, at 145k; `best_model.pt` is that model.
+
+- **Run 21 learns more slowly than Run 18.** Training success lags by about 20k steps from 30k on, and the first non-zero deterministic evaluation comes at 105k (Run 18: 70k). `q_mean` stays about 10 below Run 18 throughout.
+- **`q_loss` keeps rising to 75**, while Run 18's peaks at about 80 near 90k and then falls to 59.
+- By 150k, training success has caught up (87%), but the evaluation on full 4-cube tasks has not.
+
+#### Failure analysis
+
+`analyze_failures.py --deterministic`, the same 100 tasks as for Runs 17–22. Best-of-K selection is set with `--best-of-k` and `--cand-std-scale`, so trained policies can be evaluated with and without it.
+
+| Checkpoint, selection | Solved | 20 eval tasks | Steps per success | Failures with a loop of ≥ 4 grasp misses | Failures with a loop of ≥ 4 reach repeats | Median distance of missed grasps |
+|---|---:|---:|---:|---:|---:|---:|
+| Run 19 `final.pt`, mean (reference) | 76% | 17/20 | 13.1 | 23 of 24 | – | 2.6 cm |
+| Run 19 `final.pt`, best-of-32 | **86%** | 17/20 | 13.3 | 13 of 14 | 0 | 2.7 cm |
+| Run 19 `final.pt`, best-of-32, std × 2 | **87%** | 19/20 | 13.4 | 12 of 13 | 0 | 2.9 cm |
+| Run 19 `final.pt`, best-of-32, std × 15 (about 2–3 cm in y) | **94%** | 19/20 | 13.4 | 1 of 6 | 1 of 6 | 2.9 cm |
+| Run 19 `final.pt`, best-of-64, std × 30 (about 4–6 cm in y) | **99%** | 20/20 | 13.5 | 0 of 1 | 0 of 1 | 2.8 cm |
+| Run 19 `final.pt`, snap 3.5 cm (upper bound) | 96% | 19/20 | 12.8 | – | – | – |
+| Run 21 `final.pt`, best-of-32 (as trained) | 57% | 12/20 | 13.3 | 14 of 43 | 22 of 43 | 3.1 cm |
+| Run 21 `final.pt`, mean (K = 1) | 50% | 12/20 | 13.5 | 28 of 50 | 18 of 50 | 2.7 cm |
+
+No cube was lost in any of these evaluations.
+
+- **As an action-selection rule on a trained policy, best-of-K helps partly.** Run 19 rises from 76% to 86–87%, about 10 points. This is at the edge of the ±8-point uncertainty on 100 tasks, so it is a probable but not a certain improvement. It closes about half the gap to the 96% of the wider snap.
+- **The candidates do not reach the cubes.** Doubling the candidate spread changes nothing (86% → 87%). The reason is that the actor's standard deviation in y is only about 0.2 cm (see [What the critic sees](#what-the-critic-sees-q-along-the-slot-row)), so even twice that spread stays far from a cube 2.7 cm away. The gain of about 10 points most likely comes from misses just outside the 2 cm snap and from random candidates breaking loops. An earlier reading of this table (the critic is blurred between the cubes) is refuted by the analysis below.
+- **With candidates that reach the cubes, best-of-K removes the grasp-miss loops.** At 15 times the actor's spread (about 2–3 cm in y) Run 19 solves 94%, and at 30 times with 64 candidates (about 4–6 cm) **99%** (20/20 on the evaluation tasks), above the 96% of the 3.5 cm snap. At × 15, 1 of the 6 failures is a loop of near misses (2–6 cm); the single failure at × 30 is a loop of grasps aimed more than 6 cm from every cube. Steps per success stay at 13.4–13.5 (minimum 12). These were added after the Q analysis below, which predicted them: the critic picks the right cube once a candidate lands near it.
+- **Caveats.** The candidates are random, so these deterministic evaluations are not exactly repeatable; each was run once. The spread is scaled in all four parameters, which does not matter for grasp (it ignores z and yaw, and x is snapped), but it also widens the candidates for reach.
+- **As a training method, best-of-K hurts.** Run 21 solves 57% (50% without best-of-K at evaluation), well below Runs 18 and 19 (76–78%) with the same seed and steps. Best-of-K at evaluation adds about 7 points here as well.
+- **Run 21 has a new main failure: reach repeats.** 22 of its 43 failures are loops of at least 4 reach repeats, a failure mode that Runs 17–19 had almost removed. One explanation is that the policy learned from data selected by an inaccurate critic, which favours its overestimates (see [The concept](#the-concept)). One run cannot prove this.
+
+#### What the critic sees: Q along the slot row
+
+To tell whether the critic or the actor places the grasps between cubes, Run 19's `final.pt` was run deterministically (actor mean, no best-of-K) on 200 tasks: the 20 evaluation tasks and 180 unseen ones (seeds 30000–30179; 159 solved, 79.5%). At every grasp with an empty hand and at least 2 unplaced cubes, Q1 and Q2 of grasp were evaluated over the grasp position: along y with x, z and yaw at the actor's mean, and over an (x, y) grid. For a loop of identical misses only the first miss is counted. Script and data: scratchpad (`q_sweep_collect.py`, `q_plot.py`), not in the repo.
+
+![Q of grasp along the slot row for six typical missed grasps and two hits, Run 19](docs/figures/run19_q_along_y.png)
+
+*The six miss panels are the 35th and 65th percentile of the miss states by "best peak minus Q at the target", for 4, 3 and 2 unplaced cubes; the two hit panels are the medians for 4 and 3 cubes.*
+
+![Q of grasp over the (x, y) grasp position for one missed grasp, Run 19](docs/figures/run19_q_map_xy.png)
+
+| min(Q1, Q2), Run 19 `final.pt`, 200 tasks | Hits (n = 523) | Misses (n = 106) |
+|---|---:|---:|
+| Highest Q along y lies inside the snap of an unplaced cube | 100% | **98%** |
+| Best cube peak minus Q at the actor's target (median, p10–p90) | 0.5 (0.1–3.2) | **7.5 (4.1–12.1)** |
+| Depth of the valley between neighbouring cubes (median) | 2.1 | 3.8 |
+| Highest minus lowest cube peak in the same state (median) | 6.4 | 6.2 |
+| \|Q1 − Q2\| at the actor's target (median) | 1.5 | 1.8 |
+| Actor's standard deviation in y (median) | 0.14 cm | 0.19 cm |
+| Distance of the target to the nearest unplaced cube (median) | 0.9 cm | 2.7 cm |
+
+For the misses only:
+- the target lies between two unplaced cubes in 91% of them;
+- the local slope of Q at the target points towards the nearest cube in 80%, with a median of about 2 Q units per cm;
+- the target is not at the bottom of the valley: median 1.6 cm from it, and Q there is a median 1.3 above the bottom.
+
+1. **The critic is sharp.** Q has a clear peak at every unplaced cube, and in almost every miss state the critic's best position along the row is inside a snap. A miss is rated about 7.5 below the best cube, which is more than four times the disagreement between Q1 and Q2.
+2. **The cubes are not equally good to the critic.** The peaks of one state differ by about 6, so the critic does prefer one cube. The misses are not a tie between two equal choices.
+3. **The actor's target is wrong, although the critic's gradient at it points towards a cube.** It sits on the slope or in the valley between two peaks, not at a peak.
+4. **The actor is almost deterministic.** A standard deviation of about 0.2 cm in y means that samples, and best-of-K candidates at 1–2 times that spread, stay within a few millimetres of the mean.
+
+**Interpretation.** Within one state the critic represents the cubes correctly. What fails is the actor as a function of the state. Which cube is grasped next changes abruptly between similar states, and an MLP that maps the state smoothly to one target interpolates across such jumps, which puts its output between two cubes near the boundary. With a standard deviation of 0.2 cm the actor hardly explores away from that point, and because a miss does not change the state, the deterministic policy repeats it. This is consistent with all observations, but not proven: the actor's output was not traced along a path between two states with different preferred cubes.
+
+**Conclusion:** as a training method (Run 21, spread × 1) best-of-K is refuted. As an action-selection rule on a trained policy it works, provided the candidates are spread wide enough to reach the cubes: Run 19 rises from 76% to 94% (× 15) and 99% (× 30), without retraining. The critic is sharp enough to pick the right cube; the limit lies in the actor, whose single state-to-target mapping cannot follow the abrupt changes of the preferred cube and which is too confident (0.2 cm) to explore away from its mistake.
+
+Options from here:
+- **Best-of-K with a wide spread at evaluation only**, on a policy trained as in Run 18/19. Cheapest, no retraining. In the report it is action selection by Q (as in QT-Opt) on top of MAPLE's training, and the spread is a tuned setting. Needs confirmation with repeated evaluations and other training seeds.
+- **The object-centric grasp** (option 3, Run 23), which makes the choice of cube a discrete decision of the categorical head. Fixes the cause in the policy itself and keeps the deterministic policy exactly repeatable, but deviates further from MAPLE and needs a new run.
+- Training with best-of-K at a wide spread was not tested. Run 21 suggests that selection during data collection harms training, so it is the least promising.
+
+#### Offline test: can the actor learn the critic's choice? (Greedy Actor-Critic)
+
+Greedy Actor-Critic (Neumann et al. 2023, see [Related work](#related-work)) trains the actor towards the critic's best sampled actions instead of along the local gradient of Q. Since the critic is sharp, this could make the actor itself aim at a cube, without any help at decision time. Before implementing it in `HybridSAC.update`, it was tested offline on Run 19, without RL training.
+
+**Setup** (scripts in the scratchpad, not in the repo: `gac_collect.py`, `gac_offline.py`):
+- **States:** Run 19's `final.pt` was run on 300 new tasks (seeds 50000–50299, half deterministic, half stochastic). This gave 4,442 states, of which 1,884 have an empty hand and at least one unplaced cube. 80% were used for training and 20% held out.
+- **Frozen critic:** Q1 and Q2 of Run 19 were not changed. Only the grasp parameter head of the actor was retrained, for 3,000 steps (batch 256, Adam, learning rate 3·10⁻⁴); the other heads were kept.
+- **Greedy AC:** a proposal (a copy of the grasp head, standard deviation at least 0.25 before tanh, about 3 cm in y) samples 30 targets per state. min(Q1, Q2) ranks them, the actor is fitted to the top 10% and the proposal to the top 20% by maximum likelihood. Simplification: the proposal stays broad through the standard-deviation floor, not through the paper's entropy term.
+- **Control:** the same states and steps with SAC's own actor loss for the grasp head (α_p · log π(x) − Q(s, x), with Run 19's α_p). It separates the effect of the update rule from the effect of extra training on these states.
+- **Evaluation:** `analyze_failures.py --deterministic` on the usual 100 tasks, without best-of-K.
+
+| Run 19 `final.pt`, grasp head | Held-out states: target within 2 cm of an unplaced cube | Solved (100 tasks, det.) | 20 eval tasks | Failures with a loop of ≥ 4 grasp misses | Episodes with no cube placed | Median distance of missed grasps |
+|---|---:|---:|---:|---:|---:|---:|
+| Original | 65% | 76% | 17/20 | 23 of 24 | – | 2.6 cm |
+| Greedy AC, offline | 95% | **72%** | 16/20 | 28 of 28 | 7 | 3.0 cm |
+| SAC actor loss, offline (control) | 96% | **72%** | 15/20 | 25 of 28 | 7 | 2.7 cm |
+| *Wide best-of-K (× 15–30), for comparison* | – | *94–99%* | *19–20/20* | *0–1* | – | – |
+
+1. **The update rule is not the bottleneck.** With the critic frozen, SAC's own gradient update moves the actor onto the cubes on the training states as well as Greedy AC does (held-out hit rate 96% against 95%).
+2. **The improvement does not carry over to the states the policy actually visits.** Both retrained actors solve 72%, no better than the original 76%, and the failures are still loops of grasp misses at about 3 cm. In 7 episodes the first grasp already loops, which did not happen before. Fitting the actor to some states moves its output on other states, consistent with the interpretation that one smooth state-to-target function cannot follow the abrupt changes of the preferred cube.
+3. **Data alone is unlikely to fix it.** Online training saw 300k states and showed the same averaging.
+
+**Caveats.** The held-out split was random over states, so near-identical states from the same loop of misses fall on both sides, which inflates the 95–96%. The data set is small (about 1,500 training states), and the critic was frozen, unlike in online training. A full online Greedy AC run could still behave differently, but because the plain SAC update matched it here, no gain is expected.
+
+**Conclusion:** Greedy AC is not pursued further. The actor can be fitted to the critic's choice on states it is trained on, but this does not generalise to the states it visits. Choosing the grasp target with the critic at decision time (wide or fixed-grid best-of-K) remains the most promising fix.
+
+#### Related work
+
+The failure in Runs 18–22 is a known limitation of explicit actors: a single continuous function from state to action cannot switch abruptly between modes. Florence et al. (2021, [Implicit Behavioral Cloning](https://arxiv.org/abs/2109.00137)) show for imitation learning that explicit feed-forward policies fit a continuous function and therefore produce intermediate actions between modes, while implicit (energy-based) policies can represent discontinuities sharply. This matches the grasps between two cubes: the critic, which only scores actions, has sharp peaks at the cubes (see [What the critic sees](#what-the-critic-sees-q-along-the-slot-row)), and the actor, which has to output one target per state, interpolates between them.
+
+The approaches in the literature fall into four groups, each corresponding to an option in this report:
+
+- **Action selection by argmax over the critic** (wide best-of-K, Run 21 evaluation). QT-Opt (Kalashnikov et al. 2018, [arXiv:1806.10293](https://arxiv.org/abs/1806.10293)) has no actor and chooses actions by the cross-entropy method over Q. In manipulation, Visual Pushing and Grasping (Zeng et al. 2018, [arXiv:1803.09956](https://arxiv.org/abs/1803.09956)) predicts a dense Q map over pixels for the grasp and push primitives and executes the pixel with the highest value, which is mapped to a 3D position for the primitive. A later variant masks these maps to the target objects before the argmax ([arXiv:2212.01763](https://arxiv.org/abs/2212.01763)). Wide best-of-K is a sampled version of the same idea for a continuous parameter.
+- **A discrete choice of the object** (object-centric grasp, option 3). Parameterized-action RL pairs a discrete action with continuous parameters, as MAPLE does: MP-DQN (Bester et al. 2019, [arXiv:1905.04388](https://arxiv.org/abs/1905.04388), an improvement of P-DQN), H-PPO (Fan et al. 2019, [arXiv:1903.01344](https://arxiv.org/abs/1903.01344)) and HyAR (Li et al. 2022, [arXiv:2109.05490](https://arxiv.org/abs/2109.05490)). Moving "which cube" from the continuous parameters into the discrete action uses this structure; no paper found addresses object selection in this setting specifically.
+- **Training the actor towards the critic's best samples.** Greedy Actor-Critic (Neumann et al. 2023, [arXiv:1810.09103](https://arxiv.org/abs/1810.09103)) samples actions, keeps the top percentile by Q and updates the actor towards them by maximum likelihood, with a separate, broader proposal policy for exploration. The authors report better results than SAC and lower sensitivity to the entropy setting. SAVO (Jain et al. 2025, [arXiv:2410.11833](https://arxiv.org/abs/2410.11833)) trains several actors, executes the one with the highest Q, and gives later actors a Q-landscape in which regions below the earlier actors' actions are flattened. This is aimed at actors stuck on local optima of Q, and it forces the actors apart, which the shared-critic heads of Run 22 did not do. Both would address the actor directly, but still with smooth networks. An offline test of the Greedy AC update on Run 19 did not improve the deterministic success (72%), and neither did SAC's own update on the same states (see [Offline test](#offline-test-can-the-actor-learn-the-critics-choice-greedy-actor-critic)).
+- **More expressive actors.** Diffusion policies for online maximum-entropy RL, such as MaxEntDP (Dong et al. 2025, [arXiv:2502.11612](https://arxiv.org/abs/2502.11612), code: [github.com/diffusionyes/MaxEntDP](https://github.com/diffusionyes/MaxEntDP)) and Soft Diffusion Actor-Critic (Ma et al. 2025, [arXiv:2502.00361](https://arxiv.org/abs/2502.00361)), argue that a Gaussian actor explores only one mode and replace it with a multimodal one. They would require a substantial redesign of the hybrid actor.
+
+The performance claims of Greedy Actor-Critic, SAVO and the diffusion methods are those of their authors and were not checked here.
+
+### Runs 24 and 25: Run 18's settings with seeds 1 and 2
+
+Run directories: `runs/run24_hybrid_4cube_seed1`, `runs/run25_hybrid_4cube_seed2`
+
+**Purpose:** all 4-cube runs so far used seed 0, so the spread between seeds was unknown. They also show whether wide best-of-K at evaluation (99% on Run 19) carries over to other policies.
+
+**Configuration:** identical to Run 18 (`--cubes 4 --variant fixed_goals --curriculum --envs 4 --steps 150000 --reward-scale 5 --high-ent-steps 10000 --no-backup-entropy --time-obs --snap-grasp-aff`), only `--seed 1` and `--seed 2`. Both ran in parallel overnight at about 10.5 fps (Run 18 alone: 12 fps).
+
+#### Learning curves (20 evaluation tasks)
+
+| | Run 18 (seed 0) | Run 24 (seed 1) | Run 25 (seed 2) |
+|---|---:|---:|---:|
+| First non-zero deterministic evaluation | 70k | 40k | 75k |
+| Eval at 150k, deterministic / stochastic | 85% / 80% | 45% / 60% | 75% / 80% |
+| Best deterministic evaluation | 85% | 70% (130k) | 75% (150k) |
+| Mean of the last 10 evaluations, deterministic / stochastic | 61% / 67% | 47% / 53% | 54% / 59% |
+| Training success at 150k | 85% | 83% | 92% |
+
+Both new seeds are still rising at 150k. Run 25 stays at 0% deterministically until 75k and jumps from 10% to 40% at 105k.
+
+#### Failure analysis and selection by the critic
+
+`analyze_failures.py --deterministic` on `final.pt`, the same 100 tasks as for Runs 17–22. "Grasp-only best-of-K" applies the selection to grasp only, and reach and open keep the actor's mean. It was tested with a scratchpad wrapper (`grasp_only_bok.py`) that patches `HybridSAC._best_of_k` at runtime, so no project code was changed.
+
+| Checkpoint, selection | Solved | 20 eval tasks | Steps per success | Cubes lost | Failures with a loop of ≥ 4 grasp misses | Failures with a loop of ≥ 4 reach repeats |
+|---|---:|---:|---:|---:|---:|---:|
+| Run 18, mean | 78% | 17/20 | 14.1 | 0 | – | – |
+| Run 18, best-of-64 × 30 | 78% | 17/20 | 14.7 | 5 | 5 of 22 | 7 of 22 |
+| Run 18, **grasp-only** best-of-64 × 30 | **98%** | 20/20 | 14.8 | 0 | 0 of 2 | 2 of 2 |
+| Run 24, mean | 64% | 9/20 | 14.8 | 0 | 29 of 36 | 5 of 36 |
+| Run 24, best-of-32 × 15 | 58% | 10/20 | 14.6 | 14 | 5 of 42 | 15 of 42 |
+| Run 24, best-of-64 × 30 | 48% | 10/20 | 14.6 | 20 | 11 of 52 | 12 of 52 |
+| Run 24, **grasp-only** best-of-64 × 30 | **88%** | 17/20 | 14.8 | 0 | 5 of 12 | 7 of 12 |
+| Run 25, mean | 81% | 15/20 | 17.6 | 0 | 14 of 19 | 2 of 19 |
+| Run 25, best-of-32 × 15 | 78% | 14/20 | 17.4 | 1 | 3 of 22 | 10 of 22 |
+| Run 25, best-of-64 × 30 | 77% | 15/20 | 17.6 | 4 | 6 of 23 | 4 of 23 |
+| Run 25, **grasp-only** best-of-64 × 30 | **91%** | 18/20 | 17.6 | 0 | 3 of 9 | 5 of 9 |
+| Run 19 (300k), best-of-64 × 30 | 99% | 20/20 | 13.5 | 0 | 0 of 1 | 0 of 1 |
+| Run 19 (300k), **grasp-only** best-of-64 × 30 | **100%** | 20/20 | 13.1 | 0 | – | – |
+
+1. **The seeds vary widely.** With the actor's mean, the three 150k policies solve 64%, 78% and 81% (mean 74%). The failure is the same in all of them: in 29 of Run 24's 36 failures and 14 of Run 25's 19, the policy loops on grasps aimed between cubes (median distance of the misses 2.6–2.9 cm).
+2. **Run 25 wastes reach steps even when it succeeds:** 4.8 reach repeats per successful episode (17.6 steps per success against 14.1–14.8). The deterministic policy repeats a reach at the goal a few times before it opens.
+3. **Wide best-of-K on all primitives does not carry over from Run 19.** On the 150k policies it removes most grasp-miss loops, but it breaks reach. Reach-repeat loops, reaches off the goal and lost cubes appear (up to 20 lost cubes in Run 24, none before), and the net result is equal or worse (Run 24: 64% → 48%). The critic of these shorter runs has spurious maxima for reach that the wide candidates find. Run 19's critic, trained for 300k steps, does not have them.
+4. **Grasp-only best-of-K works on every policy:** 78/64/81% → **98/88/91%** for seeds 0/1/2 (mean 74% → 92%), and Run 19 reaches 100%. No cube is lost, and steps per success stay unchanged. This confirms the diagnosis of [What the critic sees](#what-the-critic-sees-q-along-the-slot-row): for grasp the critic knows where the cubes are, and the actor's mean misses them.
+5. **What remains in Runs 24 and 25:** 5 and 3 grasp-miss loops, where even 64 candidates at × 30 did not land on a cube the critic preferred, and 7 and 5 reach-repeat loops. The reach-repeat loops are a separate weakness of the actor (it does not switch to open), which grasp-only selection does not address.
+
+**Caveats.** Each evaluation was run once, and the candidates are random, so the best-of-K rows are not exactly repeatable. The 95% interval on 100 tasks is about ±6–8 points. The spread "× 30" is relative to each policy's own standard deviation, so the absolute candidate spread differs between runs.
+
+**Conclusion:** grasp-only best-of-K, at evaluation only, is the fix that holds across seeds: it solves 88–100% of full 4-cube tasks on all four policies, without retraining. Selection for reach should stay off unless the critic is trained longer. To make it repeatable and independent of the actor's spread, the random candidates can be replaced by a fixed grid of offsets around the actor's mean (see [Run 21](#run-21-best-of-k-parameter-selection-by-the-critic)).
+
+### What Runs 16–22 show together
+
+| | Run 16 | Run 17 (+ time-obs) | Run 18 (+ snap affordance) | Run 19 (Run 18, 300k) | Run 22 (Run 18 + 3 grasp heads) |
+|---|---:|---:|---:|---:|---:|
+| Eval at 150k, deterministic (20 tasks) | 0% | 50% (best 70%) | **85%** | 80% | 65% |
+| Eval at 150k, stochastic (20 tasks) | – | 65% | 80% | 80% | 85% |
+| Eval at 300k, deterministic (20 tasks) | – | – | – | 85% (best 90% at 165k) | – |
+| Mean of the last 10 evaluations, deterministic | 0% | 54% | 62% | 72% | 57% |
+| `analyze_failures`, deterministic (100 tasks) | 0% | 57% | **78%** | 76% | 75% |
+| `analyze_failures`, stochastic (100 tasks) | 42% | 59% | 80% | 78% | **92%** |
+| Steps per successful episode, deterministic | – | 17.0 | 14.1 | **13.1** | 18.1 |
+| Training success at 150k (Run 19: 300k) | 74% | 88% | 85% | 82% (90%) | 98% |
+
+1. **Each of the first two changes did what it was designed for.** The step count removed the reach-repeat loops; the snap-matched affordance made grasps more precise.
 2. **The remaining failure is a policy-structure problem, not a reward problem:** the unimodal parameter head averages between equally good cubes.
-3. **More training alone does not get past about 85%.** Run 19 peaks at 150–200k (84% mean) and does not improve after that.
-4. Runs 16–18 are single-seed runs, and Run 19 repeats Run 18's seed. The 20-task evaluation varies by about ±10 percentage points between neighbouring evaluations.
+3. **More training alone does not get past about 76–78% on 100 tasks.** Run 19 peaks at 150–200k (84% mean on the 20 evaluation tasks), but on 100 tasks all its checkpoints solve 69–77%.
+4. **Extra Gaussian heads alone do not make the actor multimodal** (Run 22). They stay together on the shared critic.
+5. **Widening the snap to 3.5 cm lifts the same policies to 90% (Run 18) and 96% (Run 19)** without retraining. The policies have learned the task; only the choice between neighbouring cubes fails.
+6. **Training success does not predict evaluation success.** Run 22 has the highest training success (98%) and the lowest deterministic evaluation of Runs 18–22.
+7. Runs 16–22 are single-seed runs, and Runs 19 and 22 repeat Run 18's seed. The 20-task evaluation varies by about ±10 percentage points between neighbouring evaluations, and on 100 tasks the 95% confidence interval is about ±8 points. Differences between 75% and 78% are not meaningful.
 
 ## Next steps
 
@@ -1429,7 +1738,7 @@ The 1-cube target has been reached in one run. The priority is to confirm it and
 2. **Confirm beyond 20 episodes.** Evaluate `final.zip` (and `best_model.zip`) deterministically on at least 100 seeds that were not used for training. Target: 100/100, which gives a 95% lower bound of about 96%.
 3. **Repeat with other training seeds.** Train with `--seed 1` and `--seed 2` under the same configuration and report mean ± standard deviation. Keep the number of environments fixed within a comparison; 8 environments are about 30% faster.
 4. **Optional ablation.** Run the oracle with each fix alone (cheap). Retrain with each fix alone only if the report needs to say which one mattered.
-5. **4 cubes (`fixed_goals`).** The oracle reaches 100% (100/100 and 20/20 on the local machine †), but Runs 7–11 all ended at 0% evaluation success. The hybrid trainer is now fixed on 1 cube (Run 15: 100% at 25k, see [Hybrid SAC on one cube](#hybrid-sac-on-one-cube-runs-1215)). Run 16 (fixed trainer, curriculum, no demonstrations) solves 42% of full 4-cube tasks with the stochastic policy, but 0% deterministically, because of wasted steps that become loops. With the step count in the observation (Run 17) and a grasp affordance matched to the snap (Run 18), the deterministic policy solves 78% of 100 tasks. The remaining failures are grasps aimed between two cubes. Training twice as long (Run 19, 300k) peaks at about 84% around 150–200k and does not improve after that. Next: `analyze_failures.py` on Run 19, then a wider grasp snap or an object-centric grasp, then other seeds (seed 0 is used up: Run 19 repeats Run 18's trajectory for the first ~50k). See [Run 18](#run-18-grasp-affordance-matched-to-the-snap), [Run 19](#run-19-run-18s-settings-for-300k-steps) and [Next experiments for 4 cubes](#next-experiments-for-4-cubes). Keep `max_steps` at 20 until the failures are understood (the oracle needs 12 steps).
+5. **4 cubes (`fixed_goals`).** The oracle reaches 100% (100/100 and 20/20 on the local machine †), but Runs 7–11 all ended at 0% evaluation success. The hybrid trainer is now fixed on 1 cube (Run 15: 100% at 25k, see [Hybrid SAC on one cube](#hybrid-sac-on-one-cube-runs-1215)). Run 16 (fixed trainer, curriculum, no demonstrations) solves 42% of full 4-cube tasks with the stochastic policy, but 0% deterministically, because of wasted steps that become loops. With the step count in the observation (Run 17) and a grasp affordance matched to the snap (Run 18), the deterministic policy solves 78% of 100 tasks. The remaining failures are grasps aimed between two cubes. Training twice as long (Run 19, 300k) does not improve on 100 tasks (76%), and three grasp heads (Run 22, mixture actor) do not either (75%): the heads do not separate. Best-of-K selection by the critic (Run 21) raises Run 19's policy to 94–99% without retraining, once the candidates are spread wide enough (15–30 times the actor's spread) to reach the cubes; trained with it, the policy is worse (57%). Seeds 1 and 2 (Runs 24 and 25) solve 64% and 81% deterministically; with best-of-K applied to grasp only they solve 88% and 91% (seed 0: 98%, Run 19: 100%), while best-of-K on reach as well makes the 150k policies worse. Next: make grasp-only selection a proper option in `HybridSAC` (preferably with a fixed grid of candidates, so it is repeatable), and decide between it and the object-centric grasp (option 3 in `docs/grasp_improvement_guide.md`, Run 23), which fixes the cause in the policy. Then other seeds (seed 0 is used up: Runs 19 and 22 repeat Run 18's trajectory for the first ~50k). See [Run 18](#run-18-grasp-affordance-matched-to-the-snap), [Run 19](#run-19-run-18s-settings-for-300k-steps), [Run 22](#run-22-mixture-actor-with-3-grasp-heads) and [Next experiments for 4 cubes](#next-experiments-for-4-cubes). Keep `max_steps` at 20 until the failures are understood (the oracle needs 12 steps).
 
 **What not to change:**
 
@@ -1440,7 +1749,7 @@ The 1-cube target has been reached in one run. The priority is to confirm it and
 ## Open decisions for later steps
 
 - **Fixed observation size.** `obs_dim = 9 · n_cubes + 7` changes with the number of cubes, so a 1-cube model cannot keep training on 2 or 4 cubes. The curriculum of Run 10 avoids this by keeping all 4 cubes in the scene and starting some on their goals. A fixed-size observation is only needed if trained models should carry over between tasks with different numbers of cubes.
-- **MAPLE version (plan step 6).** Implemented in Run 11 (`hybrid_sac.py`, `train_hybrid.py`). The separate entropy keeps `reach` in the mix as intended, but did not lead to success within 100k steps. Runs 12–13 traced the Q-value overestimation to the entropy bonus in the critic target under the high-entropy schedule. With reward scale 5, a 10k high-entropy phase and no entropy term in the critic target (Run 15), it solves the 1-cube task at 25k steps, 2.6 times faster than flat SAC. This deviates from MAPLE, which keeps the entropy term, and should be stated as such. Open: whether it holds on other seeds. On 4 cubes it learns to chain the placements (Run 16: 42% stochastic, 0% deterministic). With the step count in the observation and a snap-matched grasp affordance (Run 18), the deterministic policy solves 78%, and training for 300k (Run 19) does not get past about 85%. Open: whether the grasp should become object-centric (the cube chosen by the discrete head), which is a further deviation from MAPLE.
+- **MAPLE version (plan step 6).** Implemented in Run 11 (`hybrid_sac.py`, `train_hybrid.py`). The separate entropy keeps `reach` in the mix as intended, but did not lead to success within 100k steps. Runs 12–13 traced the Q-value overestimation to the entropy bonus in the critic target under the high-entropy schedule. With reward scale 5, a 10k high-entropy phase and no entropy term in the critic target (Run 15), it solves the 1-cube task at 25k steps, 2.6 times faster than flat SAC. This deviates from MAPLE, which keeps the entropy term, and should be stated as such. Open: whether it holds on other seeds. On 4 cubes it learns to chain the placements (Run 16: 42% stochastic, 0% deterministic). With the step count in the observation and a snap-matched grasp affordance (Run 18), the deterministic policy solves 78%, and neither training for 300k (Run 19, 76%) nor three grasp heads (Run 22, 75%) improves on that. Open: whether best-of-K selection by the critic is enough, or whether the grasp should become object-centric (the cube chosen by the discrete head), which is a further deviation from MAPLE.
 - **Demonstrations.** If the 4-cube work uses oracle demonstrations (see [Next experiments for 4 cubes](#next-experiments-for-4-cubes)), the claim becomes "RL from demonstrations". Decide whether that is acceptable for the project before investing compute in a long from-scratch run.
 - **Buffer slots for `occupied` / `swap`.** The reach affordance currently rewards only the held cube's goal. Moves to a free buffer slot need extra reach keypoints while the goal is blocked.
 
@@ -1450,8 +1759,8 @@ The 1-cube target has been reached in one run. The priority is to confirm it and
 |---|---|
 | `youbot_pnp/scripts/train_sac.py` | Training with SB3 SAC (`--curriculum` for the k-cube curriculum); logs `eval/success_rate` and `primitives/*` (choice, success, aff) to TensorBoard |
 | `youbot_pnp/scripts/train_hybrid.py` | Training with the MAPLE-style hybrid SAC; same logs plus `train/alpha_s`, `alpha_p`, `entropy_s`, `pi_*`; writes `config.json` |
-| `youbot_pnp/scripts/watch_policy.py` | Replays a saved model in the viewer on the eval tasks and prints each primitive. Reads `time_obs` and `snap_grasp_aff` from the run's `config.json`, so it also works on Run 17 and later checkpoints |
+| `youbot_pnp/scripts/watch_policy.py` | Replays a saved model in the viewer on the eval tasks and prints each primitive. Reads `time_obs`, `snap_grasp_aff` and `grasp_heads` from the run's `config.json`, so it also works on Run 17 and later checkpoints; prints the grasp head number with several heads |
 | `youbot_pnp/scripts/check_oracle.py` | Scripted perfect policy through `env.step()`; upper bound for any learned policy and failure diagnosis (`--cubes`, `--variant`, `--seeds`, `--first-seed`) |
 | `youbot_pnp/scripts/check_timing.py` | Wall time per primitive (plan step 1) |
-| `youbot_pnp/scripts/analyze_failures.py` | Runs a hybrid checkpoint on the eval tasks plus unseen ones, labels every step (useful, grasp miss outside the snap, reach repeat, …), and reports why episodes fail, loops and grasp precision (`--deterministic`, `--extra-seeds`, `--cubes`, `--variant`) |
+| `youbot_pnp/scripts/analyze_failures.py` | Runs a hybrid checkpoint on the eval tasks plus unseen ones, labels every step (useful, grasp miss outside the snap, reach repeat, …), and reports why episodes fail, loops, grasp precision and, with several grasp heads, the hit rate per head (`--deterministic`, `--extra-seeds`, `--cubes`, `--variant`; env options from `config.json`) |
 | `tensorboard --logdir runs` | Learning curves of all runs |
