@@ -12,11 +12,14 @@ from youbot_pnp.tasks.task_generator import generate_task
 from youbot_pnp.utils.kinematics_solver import KinematicsSolver
 from youbot_pnp.world import World
 from youbot_pnp.rl.affordance import aff_score
+from youbot_pnp.tasks.task_generator import SLOTS
 
 
 LAMBDA = 1.0
 GRASP_AFF_SCALE = 50.0  # 1/m: with snap_grasp_aff, how fast the grasp affordance drops outside the snap
 PLACE_TOL = 0.01
+SLOT_TOL = 0.03    # m: a goal counts as blocked / a slot as occupied if a cube is within 3 cm
+UNBLOCK_W = 0.1    # potential bonus per cube whose goal is free
 WS_LOW, WS_HIGH = np.array([0.82, 0.22, CUBE_Z]), np.array([0.98, 0.48, 0.16])    # actions
 OBS_LOW, OBS_HIGH = np.array([0.40, 0.00, 0.10]), np.array([1.00, 0.70, 0.60])  # observations
 
@@ -30,13 +33,14 @@ class YouBotPnPEnv(gym.Env):
     metadata = {"render_modes": []}
 
     def __init__(self, n_cubes=1, variant="random", curriculum=False, time_obs=False, snap_grasp_aff=False,
-                 grasp_heads=1):
+                 grasp_heads=1, rearrange=False):
         self.cubes = CUBES[:n_cubes]
         self.variant = variant
         self.curriculum = curriculum
         self.time_obs = time_obs  # append n_steps / max_steps to the observation
         self.snap_grasp_aff = snap_grasp_aff  # grasp affordance 1 inside the snap, steep drop outside
-        self.max_steps = 5 * n_cubes
+        self.rearrange = rearrange   # occupied/swap: blocked goals, parking in free slots
+        self.max_steps = 5 * n_cubes + (3 if rearrange else 0)   # +3: one parking move
         self.world = World()
         robot = self.world.robot
         self.kin = KinematicsSolver(robot)
@@ -44,25 +48,30 @@ class YouBotPnPEnv(gym.Env):
         goal_of = lambda c: self.cfg.goals[c]
         self.primitives = {
             "grasp": Grasp(self.task, self.cubes, self._unplaced, self._held_cube, lift=True, goal_of=goal_of),
-            "reach": Reach(self.task, self.cubes, self._unplaced, self._held_cube, lift=True, goal_of=goal_of),
+            "reach": Reach(self.task, self.cubes, self._unplaced, self._held_cube, lift=True, goal_of=goal_of,
+                           targets_of=self._reach_targets if rearrange else None),
             "open":  Open(self.task, self.cubes, self._unplaced, self._held_cube, lift=True, goal_of=goal_of),
         }
 
         self.prim_names = primitive_names(grasp_heads)  # discrete choices, e.g. grasp x3, reach, open
         self.n_prim = len(self.prim_names)
         self.action_space = spaces.Box(-1.0, 1.0, (self.n_prim + 4,), np.float32)
-        obs_dim = 9 * n_cubes + 7 + int(time_obs)
+        obs_dim = 9 * n_cubes + 7 + (n_cubes + len(SLOTS) if rearrange else 0) + int(time_obs)
         self.observation_space = spaces.Box(-np.inf, np.inf, (obs_dim,), np.float32)
+        self.rearrange = rearrange   # occupied/swap: blocked goals, parking in free slots
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
         task_seed = int(self.np_random.integers(2**31))
         self.cfg = generate_task(task_seed, self.variant, cubes=self.cubes)
-        if self.curriculum: # only k cubes still need to be moved
+        if self.curriculum:  # only k cubes still need to be moved
             k = int(self.np_random.integers(1, len(self.cubes) + 1))
             for cube in self.np_random.permutation(self.cubes)[k:]:
                 gx, gy, _ = self.cfg.goals[cube]
-                self.cfg.starts[cube] = (gx, gy, 0.0)  # starts already on its goal
+                taken = any(np.hypot(sx - gx, sy - gy) < SLOT_TOL
+                            for o, (sx, sy, _) in self.cfg.starts.items() if o != cube)
+                if not taken:     # otherwise two cubes would spawn on the same slot
+                    self.cfg.starts[cube] = (gx, gy, 0.0)
         self.world.reset(self.cfg)
         self._park_unused_cubes()
         self.task.run_for(0.5)
@@ -112,6 +121,11 @@ class YouBotPnPEnv(gym.Env):
         if name == "reach":
             if held is None:
                 return 0.0
+            if self.rearrange:
+                cands, snap_any = self._reach_targets(held)
+                if snap_any:                       # goal blocked: any free slot is fine
+                    return 1.0 if len(cands) else 0.0
+                return aff_score(name, target, cands, tol=REACH_SNAP)
             return aff_score(name, target, [self.cfg.goals[held]], tol=REACH_SNAP)
         return 1.0 if held else 0.0                   # open: useful only when holding a cube
 
@@ -131,10 +145,37 @@ class YouBotPnPEnv(gym.Env):
     def _unplaced(self):
         return [c for c in self.cubes if not self._is_placed(c)]
 
+    def _blocker(self, cube, held):
+        """another cube (not the one in the gripper) sitting on this cube's goal, or None"""
+        g = np.asarray(self.cfg.goals[cube][:2])
+        for o in self.cubes:
+            if o in (cube, held):
+                continue
+            if np.linalg.norm(self.world.scene.cube_pos(o)[:2] - g) < SLOT_TOL:
+                return o
+        return None
+
+    def _buffer_mask(self):
+        """(len(SLOTS),) bool: slots that are nobody's goal and have no cube on them"""
+        pts = [np.asarray(self.cfg.goals[c][:2]) for c in self.cubes]
+        pts += [self.world.scene.cube_pos(c)[:2] for c in self.cubes]
+        d = np.linalg.norm(SLOTS[:, None, :] - np.array(pts)[None], axis=-1)
+        return ~(d < SLOT_TOL).any(axis=1)
+
+    def _reach_targets(self, cube):
+        """where a held cube may be set down: (positions, snap_any)
+        goal free    -> ([goal], False): snap only within REACH_SNAP, as before
+        goal blocked -> (free buffer slots, True): snap to the nearest one at any distance"""
+        goal = np.asarray(self.cfg.goals[cube], dtype=float)
+        if self._blocker(cube, cube) is None:
+            return [goal], False
+        return [np.array([*s, CUBE_Z]) for s in SLOTS[self._buffer_mask()]], True
+
     def _potential(self):
-        """task progress: 1 per placed cube, up to 0.75 for a held cube close to its goal"""
         phi = float(sum(self._is_placed(c) for c in self.cubes))
         held = self._held_cube()
+        if self.rearrange:   # parking a blocker is progress: it frees somebody's goal
+            phi += UNBLOCK_W * sum(self._blocker(c, held) is None for c in self.cubes)
         if held is not None:
             d = np.linalg.norm(self.world.scene.cube_pos(held) - self.cfg.goals[held])
             phi += 0.25 + 0.5 * (1 - np.tanh(10 * d))
@@ -168,6 +209,9 @@ class YouBotPnPEnv(gym.Env):
         held = self._held_cube()
         obs += [float(c == held) for c in self.cubes]
         obs += [float(self.last_success)]
+        if self.rearrange:
+            obs += [float(self._blocker(c, held) is not None) for c in self.cubes]
+            obs += self._buffer_mask().astype(float).tolist()
         if self.time_obs:
             obs += [self.n_steps / self.max_steps]  # 0 at reset, 1 when the step limit is hit
         return np.array(obs, dtype=np.float32)

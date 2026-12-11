@@ -62,6 +62,8 @@ def main():
                         help="step count in the observation and time-limit truncation as terminal (Pardo et al. 2018)")
     parser.add_argument("--snap-grasp-aff", action="store_true",
                         help="grasp affordance 1 inside the 2 cm snap and a steep drop outside (instead of 5 mm, 10/m)")
+    parser.add_argument("--rearrange", action="store_true",
+                        help="occupied/swap tasks: blocked goals, parking in free slots")
     parser.add_argument("--grasp-heads", type=int, default=1,
                         help="Gaussian heads for grasp, chosen by the task policy (mixture actor; 1 = off)")
     parser.add_argument("--best-of-k", type=int, default=1,
@@ -80,7 +82,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     (out / "config.json").write_text(json.dumps(vars(args), indent=2))
 
-    env_kwargs = dict(time_obs=args.time_obs, snap_grasp_aff=args.snap_grasp_aff, grasp_heads=args.grasp_heads)
+    env_kwargs = dict(time_obs=args.time_obs, snap_grasp_aff=args.snap_grasp_aff,
+                      grasp_heads=args.grasp_heads, rearrange=args.rearrange)
     envs = SubprocVecEnv([make_env(args.cubes, args.variant, curriculum=args.curriculum, **env_kwargs)
                           for _ in range(args.envs)], start_method="forkserver")
     envs.seed(args.seed)

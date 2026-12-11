@@ -91,12 +91,23 @@ class Grasp(Primitive):
 
 
 class Reach(Primitive):
+    def __init__(self, *args, targets_of=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.targets_of = targets_of    # held cube -> (candidate positions, snap_any); None = old behaviour
+
     def _run(self, target):
         held = self.held()
-        if held is not None and self.goal_of is not None:# when we hold a cube and we know where to go
+        if held is not None and self.targets_of is not None:
+            cands, snap_any = self.targets_of(held)
+            d = [np.linalg.norm(c[:2] - target[:2]) for c in cands]
+            if d and (snap_any or min(d) < REACH_SNAP):
+                target = np.asarray(cands[int(np.argmin(d))], dtype=float)
+            elif snap_any:
+                return False            # goal blocked and no free slot: nothing to do
+        elif held is not None and self.goal_of is not None:   # old behaviour
             goal = np.asarray(self.goal_of(held), dtype=float)
-            if np.linalg.norm(goal[:2] - target[:2]) < REACH_SNAP:# check snap tolerance
-                target = goal # replace with exact goal
+            if np.linalg.norm(goal[:2] - target[:2]) < REACH_SNAP:
+                target = goal
         q_drop, _, q_app = self.task.grasp_sampler.find_valid_placement(
             target[:3], self.robot.get_arm_qpos(), held)
         if q_drop is None:
@@ -108,7 +119,6 @@ class Reach(Primitive):
 
     def _recover(self):
         pass                                   # don't open: that would drop the cube
-
 
 class Open(Primitive):
     def _run(self, target=None):

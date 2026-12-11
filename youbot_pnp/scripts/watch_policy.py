@@ -31,7 +31,8 @@ def main():
     config_file = pathlib.Path(args.model).parent / "config.json"  # written by the training script
     config = json.loads(config_file.read_text()) if config_file.exists() else {}
     env = YouBotPnPEnv(n_cubes=args.cubes, variant=args.variant, time_obs=config.get("time_obs", False),
-                       snap_grasp_aff=config.get("snap_grasp_aff", False), grasp_heads=config.get("grasp_heads", 1))
+                        snap_grasp_aff=config.get("snap_grasp_aff", False), grasp_heads=config.get("grasp_heads", 1),
+                        rearrange=config.get("rearrange", False))
     if args.model.endswith(".pt"):  # saved by train_hybrid.py; predict() has the same signature as SB3's
         model = HybridSAC.load(args.model)
         model.n_candidates = config.get("best_of_k", 1)  # best-of-K is action selection, not saved in the checkpoint

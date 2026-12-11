@@ -71,7 +71,7 @@ def run_env_kwargs(checkpoint, obs_dim, n_cubes):
     """the env options the checkpoint was trained with, from config.json next to it (written by train_hybrid.py)"""
     path = Path(checkpoint).parent / "config.json"
     cfg = json.loads(path.read_text()) if path.exists() else {}
-    kwargs = {k: cfg[k] for k in ("time_obs", "snap_grasp_aff", "grasp_heads") if k in cfg}
+        kwargs = {k: cfg[k] for k in ("time_obs", "snap_grasp_aff", "grasp_heads", "rearrange") if k in cfg}
     kwargs.setdefault("time_obs", obs_dim == 9 * n_cubes + 8)  # runs from before config.json had the flag
     return kwargs
 

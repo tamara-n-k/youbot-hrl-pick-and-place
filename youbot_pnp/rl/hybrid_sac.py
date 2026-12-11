@@ -142,12 +142,12 @@ class HybridSAC:
             x, _ = self.policy.sample_params(mean, std)
         x_a = x[torch.arange(len(a)), a]
         if self.n_candidates > 1:
-            x_a = self._best_of_k(obs_t, a, mean, std)
+            x_a = self._best_of_k(obs_t, a, mean, std, x_a)
         action = torch.cat([F.one_hot(a, self.n_prim).float(), x_a], dim=-1).numpy()
         return (action[0] if single else action), None
 
     @torch.no_grad()
-    def _best_of_k(self, obs_t, a, mean, std):
+    def _best_of_k(self, obs_t, a, mean, std, x_default):
         """parameters for the chosen primitives a: the mean and K-1 samples, the one with the highest min(Q1, Q2)
 
         Selection by Q over sampled candidates, as in QT-Opt; the actor training is unchanged. The candidates are
@@ -166,7 +166,7 @@ class HybridSAC:
         best = x[idx, q.argmax(-1)]
         # select only grasp parameters by Q; reach/open keep the actor's mean (wide candidates find spurious reach maxima)
         is_grasp = torch.tensor([self.prim_names[i] == "grasp" for i in a.tolist()])
-        best[~is_grasp] = torch.tanh(m[~is_grasp, 0])
+        best[~is_grasp] = x_default[~is_grasp]
         return best
 
     def random_action(self, n):
