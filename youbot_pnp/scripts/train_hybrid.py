@@ -16,12 +16,16 @@ import torch
 from stable_baselines3.common.vec_env import SubprocVecEnv
 from torch.utils.tensorboard import SummaryWriter
 
-from youbot_pnp.rl.env import primitive_names
+from youbot_pnp.rl.env import YouBotPnPEnv, primitive_names
 from youbot_pnp.rl.hybrid_sac import HybridSAC
 from youbot_pnp.scripts.train_sac import EVAL_SEEDS, PRIMITIVES, RUNS_DIR, make_env
+from youbot_pnp.scene.scene import CUBE_Z
+from youbot_pnp.scripts.check_oracle_swap import action as oracle_action, GRASP, REACH, OPEN
+from youbot_pnp.tasks.ordering import plan_moves
 
 CHECKPOINT_EVERY = 25_000  # primitive steps
 LOG_EVERY = 1_000          # primitive steps
+DEMO_SEED_OFFSET = 10_000   # demo tasks never overlap the evaluation seeds
 
 
 def evaluate(agent, env, n_episodes, deterministic=True):
@@ -38,6 +42,36 @@ def evaluate(agent, env, n_episodes, deterministic=True):
         lengths.append(n)
         successes.append(bool(info.get("is_success", False)))
     return np.array(returns), np.array(lengths), np.array(successes)
+
+def collect_demos(agent, args, env_kwargs):
+    """scripted solutions (plan_moves) written straight into the replay buffer; only solved episodes are kept"""
+    assert args.grasp_heads == 1, "demos assume the 3-primitive action layout"
+    env = YouBotPnPEnv(n_cubes=args.cubes, variant=args.variant, **env_kwargs)
+    kept, n_trans, seed = 0, 0, DEMO_SEED_OFFSET
+    while kept < args.demo_episodes:
+        seed += 1
+        obs, _ = env.reset(seed=seed)
+        episode, info, done = [], {}, False
+        for cube, xy, _ in plan_moves(env.cfg, env.cubes):
+            pos = env.world.scene.cube_pos(cube).copy()
+            for kind, xyz in ((GRASP, pos), (REACH, [*xy, CUBE_Z]), (OPEN, pos)):
+                act = oracle_action(kind, xyz, agent.n_prim)
+                act[agent.n_prim + 2] = max(act[agent.n_prim + 2], -0.95)   # tanh never reaches -1
+                act[agent.n_prim + 3] = 0.0                                  # yaw: the primitives ignore it
+                next_obs, r, term, trunc, info = env.step(act)
+                done = term or trunc
+                episode.append((obs, act, r, next_obs, float(term or (trunc and args.time_obs))))
+                obs = next_obs
+                if done or not info["success"]:
+                    break
+            if done or not info["success"]:
+                break
+        if info.get("is_success", False):
+            for tr in episode:
+                agent.buffer.add(*tr)
+            kept, n_trans = kept + 1, n_trans + len(episode)
+        print(f"  demos: {kept}/{args.demo_episodes} kept ({n_trans} transitions)", flush=True)
+    env.close()
 
 
 def main():
@@ -74,6 +108,8 @@ def main():
     parser.add_argument("--eval-every", type=int, default=5_000, help="primitive steps between evaluations")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--name", default=None, help="run name, default: generated from the settings")
+    parser.add_argument("--demo-episodes", type=int, default=0,
+                        help="scripted (plan_moves) solutions written into the replay buffer before training")
     args = parser.parse_args()
 
     torch.set_num_threads(2)  # leave the other cores to the env processes
@@ -96,6 +132,9 @@ def main():
                       prim_names=primitive_names(args.grasp_heads), n_candidates=args.best_of_k,
                       cand_std_scale=args.cand_std_scale, seed=args.seed)
     writer = SummaryWriter(str(out / "tb"))
+
+    if args.demo_episodes:
+        collect_demos(agent, args, env_kwargs)
 
     ep_returns, ep_lengths, ep_success = (collections.deque(maxlen=100) for _ in range(3))
     prim = collections.defaultdict(list)  # primitive statistics since the last log, like PrimitiveStats
