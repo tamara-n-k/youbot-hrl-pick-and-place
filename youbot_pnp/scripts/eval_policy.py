@@ -16,6 +16,8 @@ p.add_argument("model")
 p.add_argument("--episodes", type=int, default=50)
 p.add_argument("--seed", type=int, default=20_000)
 p.add_argument("--stochastic", action="store_true")
+p.add_argument("--seeds", type=int, nargs="+", default=None)
+p.add_argument("--mask-noop", action="store_true", help="diagnostic: a reach with affordance 0 becomes open")
 a = p.parse_args()
 
 ou.setLogLevel(ou.LOG_WARN)
@@ -38,11 +40,21 @@ def rle(seq):
         i = j
     return " | ".join(out)
 
-for i in range(a.episodes):
-    obs, _ = env.reset(seed=a.seed + i)
+seeds = a.seeds or [a.seed + i for i in range(a.episodes)]
+
+for seed in seeds:
+    obs, _ = env.reset(seed=seed)
     done, parks, info, seq = False, 0, {}, []
     while not done:
         act, _ = agent.predict(obs, deterministic=not a.stochastic)
+        if a.mask_noop and held is not None:
+            c = int(np.argmax(act[:env.n_prim]))
+            if env.prim_names[c] == "reach":
+                tgt = env._to_workspace(act[env.n_prim:])
+                if env.cube_heads:
+                    tgt = env._object_centric_target("reach", c, act[env.n_prim:], tgt)
+                if env._affordance("reach", tgt) == 0.0:
+                    act = act.copy(); act[:env.n_prim] = -1.0; act[env.n_prim - 1] = 1.0   # open is the last choice
         held = env._held_cube()
         parking = bool(env.rearrange and held is not None and env._reach_targets(held)[1])
         with contextlib.redirect_stdout(io.StringIO()):
@@ -57,7 +69,7 @@ for i in range(a.episodes):
         done = term or trunc
     solved.append(bool(info["is_success"])); lengths.append(env.n_steps)
     parked_solved.append(solved[-1] and parks >= 1)
-    print(f"seed {a.seed + i}: solved {solved[-1]}  steps {env.n_steps}  parks {parks}", flush=True)
+    print(f"seed {seed}: solved {solved[-1]}  steps {env.n_steps}  parks {parks}", flush=True)
     if not solved[-1]:
         print("     ", rle(seq), flush=True)
 print(f"\nsolved {np.mean(solved):.2f} ({sum(solved)}/{len(solved)}), mean length {np.mean(lengths):.1f}, "

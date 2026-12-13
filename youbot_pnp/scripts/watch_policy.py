@@ -12,6 +12,7 @@ import mujoco.viewer
 import numpy as np
 from ompl import util as ou
 from stable_baselines3 import SAC
+import torch
 
 from youbot_pnp.rl.env import YouBotPnPEnv
 from youbot_pnp.rl.hybrid_sac import HybridSAC
@@ -64,6 +65,11 @@ def main():
             done, ret = False, 0.0
             while not done and viewer.is_running():
                 action, _ = model.predict(obs, deterministic=True)
+                if isinstance(model, HybridSAC):
+                    with torch.no_grad():
+                        logits = model.policy(torch.as_tensor(obs[None], dtype=torch.float32))[0]
+                    probs = torch.softmax(logits, -1)[0].tolist()
+                    print("      p: " + " ".join(f"{k}={p:.2f}" for k, p in zip(model.kinds, probs)))
                 held = env._held_cube()
                 parking = bool(env.rearrange and held is not None and env._reach_targets(held)[1])
                 with contextlib.redirect_stdout(io.StringIO()):
