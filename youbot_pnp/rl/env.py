@@ -7,6 +7,7 @@ from youbot_pnp.planners.motion_planner import MotionPlanner
 from youbot_pnp.rl.primitives import Grasp, Reach, Open, REACH_SNAP, SNAP_TOL
 from youbot_pnp.robot.robot import FINGER_OPEN
 from youbot_pnp.scene.scene import CUBES, CUBE_HALF_SIZE, TABLE_TOP, CUBE_Z
+from youbot_pnp.tasks.ordering import plan_moves
 from youbot_pnp.tasks.pick_and_place import PickAndPlace
 from youbot_pnp.tasks.task_generator import generate_task
 from youbot_pnp.utils.kinematics_solver import KinematicsSolver
@@ -33,8 +34,11 @@ class YouBotPnPEnv(gym.Env):
     metadata = {"render_modes": []}
 
     def __init__(self, n_cubes=1, variant="random", curriculum=False, time_obs=False, snap_grasp_aff=False,
-                 grasp_heads=1, rearrange=False):
+                 grasp_heads=1, rearrange=False, cube_heads=False):
         self.cubes = CUBES[:n_cubes]
+        self.cube_heads = cube_heads   # grasp head i <-> cube i; reach ignores its parameters
+        if cube_heads:
+            grasp_heads = n_cubes
         self.variant = variant
         self.curriculum = curriculum
         self.time_obs = time_obs  # append n_steps / max_steps to the observation
@@ -64,14 +68,21 @@ class YouBotPnPEnv(gym.Env):
         super().reset(seed=seed)
         task_seed = int(self.np_random.integers(2**31))
         self.cfg = generate_task(task_seed, self.variant, cubes=self.cubes)
-        if self.curriculum:  # only k cubes still need to be moved
-            k = int(self.np_random.integers(1, len(self.cubes) + 1))
-            for cube in self.np_random.permutation(self.cubes)[k:]:
-                gx, gy, _ = self.cfg.goals[cube]
-                taken = any(np.hypot(sx - gx, sy - gy) < SLOT_TOL
-                            for o, (sx, sy, _) in self.cfg.starts.items() if o != cube)
-                if not taken:     # otherwise two cubes would spawn on the same slot
-                    self.cfg.starts[cube] = (gx, gy, 0.0)
+        if self.curriculum:
+            if self.rearrange:   # start from an intermediate state of the scripted solution
+                moves = plan_moves(self.cfg, self.cubes)
+                if moves:
+                    k = int(self.np_random.integers(1, len(moves) + 1))      # moves still to do
+                    for cube, xy, _ in moves[:len(moves) - k]:
+                        self.cfg.starts[cube] = (float(xy[0]), float(xy[1]), 0.0)
+            else:                # unchanged: only k cubes still need to be moved
+                k = int(self.np_random.integers(1, len(self.cubes) + 1))
+                for cube in self.np_random.permutation(self.cubes)[k:]:
+                    gx, gy, _ = self.cfg.goals[cube]
+                    taken = any(np.hypot(sx - gx, sy - gy) < SLOT_TOL
+                                for o, (sx, sy, _) in self.cfg.starts.items() if o != cube)
+                    if not taken:
+                        self.cfg.starts[cube] = (gx, gy, 0.0)
         self.world.reset(self.cfg)
         self._park_unused_cubes()
         self.task.run_for(0.5)
@@ -85,6 +96,8 @@ class YouBotPnPEnv(gym.Env):
         choice = int(np.argmax(action[:self.n_prim]))  # which head; several heads can run the same primitive
         name = self.prim_names[choice]
         target = self._to_workspace(action[self.n_prim:])  # map p1-p4 to x, y, z, yaw
+        if self.cube_heads:
+            target = self._object_centric_target(name, choice, action[self.n_prim:], target)
 
         aff = self._affordance(name, target)          # before the robot moves
         success, sim_time = self.primitives[name].execute(target)
@@ -110,6 +123,20 @@ class YouBotPnPEnv(gym.Env):
         xyz = WS_LOW + (p[:3] + 1) / 2 * (WS_HIGH - WS_LOW)
         yaw = (p[3] + 1) / 2 * (np.pi / 2) % (np.pi / 2)
         return np.append(xyz, yaw)
+
+    def _object_centric_target(self, name, choice, p, target):
+        """cube_heads: the head chooses WHICH cube (offset of +-1 cm, inside the 2 cm snap); reach goes to
+        the goal, or to a free slot if the goal is blocked"""
+        if name == "grasp":
+            pos = self.world.scene.cube_pos(self.cubes[choice])
+            return np.array([pos[0] + 0.01 * p[0], pos[1] + 0.01 * p[1], pos[2], target[3]])
+        if name == "reach":
+            held = self._held_cube()
+            if held is not None:
+                cands, _ = self._reach_targets(held)
+                if len(cands):
+                    return np.array([*cands[0][:3], target[3]])
+        return target
 
     def _affordance(self, name, target):
         held = self._held_cube()

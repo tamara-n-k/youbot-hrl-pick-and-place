@@ -110,8 +110,12 @@ def main():
     parser.add_argument("--name", default=None, help="run name, default: generated from the settings")
     parser.add_argument("--demo-episodes", type=int, default=0,
                         help="scripted (plan_moves) solutions written into the replay buffer before training")
+    parser.add_argument("--cube-heads", action="store_true",
+                        help="one grasp head per cube (the head chooses which cube), reach goes to goal/free slot")
     args = parser.parse_args()
 
+    if args.cube_heads:                      # must come before config.json is written
+        args.grasp_heads = args.cubes
     torch.set_num_threads(2)  # leave the other cores to the env processes
     run = args.name or f"hybrid_{args.cubes}cube_{args.variant}_s{args.seed}_{time.strftime('%m%d_%H%M')}"
     out = RUNS_DIR / run
@@ -119,7 +123,7 @@ def main():
     (out / "config.json").write_text(json.dumps(vars(args), indent=2))
 
     env_kwargs = dict(time_obs=args.time_obs, snap_grasp_aff=args.snap_grasp_aff,
-                      grasp_heads=args.grasp_heads, rearrange=args.rearrange)
+                      grasp_heads=args.grasp_heads, rearrange=args.rearrange, cube_heads=args.cube_heads)
     envs = SubprocVecEnv([make_env(args.cubes, args.variant, curriculum=args.curriculum, **env_kwargs)
                           for _ in range(args.envs)], start_method="forkserver")
     envs.seed(args.seed)
@@ -130,7 +134,7 @@ def main():
                       high_ent_steps=args.high_ent_steps, one_hot_factor=args.one_hot_factor,
                       reward_scale=args.reward_scale, backup_entropy=not args.no_backup_entropy,
                       prim_names=primitive_names(args.grasp_heads), n_candidates=args.best_of_k,
-                      cand_std_scale=args.cand_std_scale, seed=args.seed)
+                      cand_std_scale=args.cand_std_scale, seed=args.seed, critic_per_head=args.cube_heads)
     writer = SummaryWriter(str(out / "tb"))
 
     if args.demo_episodes:

@@ -88,7 +88,7 @@ class ReplayBuffer:
 class HybridSAC:
     def __init__(self, obs_dim, lr=3e-4, gamma=0.99, tau=0.005, batch_size=256, buffer_size=300_000,
                  hidden=(256, 256), high_ent_steps=50_000, one_hot_factor=0.5, reward_scale=1.0, 
-                 backup_entropy=True, prim_names=PRIMITIVES, n_candidates=1, cand_std_scale=1.0, seed=0):
+                 backup_entropy=True, prim_names=PRIMITIVES, n_candidates=1, cand_std_scale=1.0, critic_per_head=False, seed=0):
         torch.manual_seed(seed)
         np.random.seed(seed)
         self.obs_dim, self.gamma, self.tau, self.batch_size = obs_dim, gamma, tau, batch_size
@@ -100,8 +100,12 @@ class HybridSAC:
 
         self.prim_names = list(prim_names)
         self.n_prim = len(self.prim_names)
-        self.types = list(dict.fromkeys(self.prim_names))  # what the critic sees: all grasp heads share one Q
-        self.type_map = torch.eye(len(self.types))[[self.types.index(n) for n in self.prim_names]]  # (n_prim, n_types)
+        self.critic_per_head = critic_per_head
+        # kind of primitive the critic sees: normally all grasp heads share one Q (they differ in where they aim);
+        # with critic_per_head each grasp head is its own kind (the head means "which cube")
+        self.kinds = [f"{n}{i}" if critic_per_head and n == "grasp" else n for i, n in enumerate(self.prim_names)]
+        self.types = list(dict.fromkeys(self.kinds))
+        self.type_map = torch.eye(len(self.types))[[self.types.index(k) for k in self.kinds]]  # (n_prim, n_types)
         self.grasp_idx = [i for i, n in enumerate(self.prim_names) if n == "grasp"]
 
         self.policy = HybridPolicy(obs_dim, self.n_prim, hidden)
@@ -171,7 +175,7 @@ class HybridSAC:
 
     def random_action(self, n):
         """uniform over the kinds (grasp/reach/open) first, then over the heads of that kind"""
-        groups = [[i for i, p in enumerate(self.prim_names) if p == t] for t in self.types]
+        groups = [[i for i, k in enumerate(self.kinds) if k == t] for t in self.types]
         a = np.array([np.random.choice(groups[np.random.randint(len(groups))]) for _ in range(n)])
         return np.concatenate([np.eye(self.n_prim)[a], np.random.uniform(-1, 1, (n, N_PARAM))],
                               axis=1).astype(np.float32)
@@ -238,7 +242,7 @@ class HybridSAC:
             "train/target_entropy_s": target_s, "train/q_mean": q1_pred.mean().item()}
         
         for t in self.types:
-            stats[f"train/pi_{t}"] = probs[:, [i for i, p in enumerate(self.prim_names) if p == t]].sum(-1).mean().item()
+            stats[f"train/pi_{t}"] = probs[:, [i for i, k in enumerate(self.kinds) if k == t]].sum(-1).mean().item()
         if len(self.grasp_idx) > 1:
             for h, i in enumerate(self.grasp_idx):
                 stats[f"train/pi_grasp_head{h}"] = probs[:, i].mean().item()
@@ -253,14 +257,15 @@ class HybridSAC:
         torch.save({"obs_dim": self.obs_dim, "hidden": self.hidden,
                     "prim_names": self.prim_names,
                     "policy": self.policy.state_dict(), "q1": self.q1.state_dict(), "q2": self.q2.state_dict(),
-                    "log_alpha_s": self.log_alpha_s.detach(), "log_alpha_p": self.log_alpha_p.detach()}, path)
+                    "log_alpha_s": self.log_alpha_s.detach(), "log_alpha_p": self.log_alpha_p.detach(),
+                    "critic_per_head": self.critic_per_head}, path)
 
     @classmethod
     def load(cls, path):
         """for evaluation: restores the networks and temperatures (not the replay buffer or the optimizers)"""
         ckpt = torch.load(path, weights_only=True)
         agent = cls(ckpt["obs_dim"], hidden=tuple(ckpt["hidden"]), prim_names=ckpt.get("prim_names", PRIMITIVES),
-                    buffer_size=1)
+                    critic_per_head=ckpt.get("critic_per_head", False), buffer_size=1)
         agent.policy.load_state_dict(ckpt["policy"])
         agent.q1.load_state_dict(ckpt["q1"])
         agent.q2.load_state_dict(ckpt["q2"])
