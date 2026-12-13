@@ -108,7 +108,7 @@ class YouBotPnPEnv(gym.Env):
         terminated = self._all_placed() or self._cube_lost()
         truncated = self.n_steps >= self.max_steps
         info = {"primitive": name, "choice": choice, "success": success, "aff": aff, "sim_time": sim_time,
-                "is_success": self._all_placed()}
+                "is_success": self._all_placed(), "target": target[:3].copy()}
         return self._obs(), reward, terminated, truncated, info
 
     def _is_placed(self, cube):
@@ -150,10 +150,13 @@ class YouBotPnPEnv(gym.Env):
                 return 0.0
             if self.rearrange:
                 cands, snap_any = self._reach_targets(held)
+                if len(cands):   # the held cube is already on the slot this reach would go to: nothing to do
+                    dest = min(cands, key=lambda c: np.linalg.norm(c[:2] - target[:2]))
+                    if np.linalg.norm(self.world.scene.cube_pos(held)[:2] - dest[:2]) < PLACE_TOL:
+                        return 0.0
                 if snap_any:                       # goal blocked: any free slot is fine
                     return 1.0 if len(cands) else 0.0
                 return aff_score(name, target, cands, tol=REACH_SNAP)
-            return aff_score(name, target, [self.cfg.goals[held]], tol=REACH_SNAP)
         return 1.0 if held else 0.0                   # open: useful only when holding a cube
 
 
