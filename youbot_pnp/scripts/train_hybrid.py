@@ -112,6 +112,8 @@ def main():
                         help="scripted (plan_moves) solutions written into the replay buffer before training")
     parser.add_argument("--cube-heads", action="store_true",
                         help="one grasp head per cube (the head chooses which cube), reach goes to goal/free slot")
+    parser.add_argument("--status-obs", action="store_true",
+                        help="observation flags: which cubes sit on their goal, whether a reach would be a no-op")
     args = parser.parse_args()
 
     if args.cube_heads:                      # must come before config.json is written
@@ -123,7 +125,8 @@ def main():
     (out / "config.json").write_text(json.dumps(vars(args), indent=2))
 
     env_kwargs = dict(time_obs=args.time_obs, snap_grasp_aff=args.snap_grasp_aff,
-                      grasp_heads=args.grasp_heads, rearrange=args.rearrange, cube_heads=args.cube_heads)
+                      grasp_heads=args.grasp_heads, rearrange=args.rearrange, cube_heads=args.cube_heads,
+                      status_obs=args.status_obs)
     envs = SubprocVecEnv([make_env(args.cubes, args.variant, curriculum=args.curriculum, **env_kwargs)
                           for _ in range(args.envs)], start_method="forkserver")
     envs.seed(args.seed)

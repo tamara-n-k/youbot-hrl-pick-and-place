@@ -34,7 +34,8 @@ class YouBotPnPEnv(gym.Env):
     metadata = {"render_modes": []}
 
     def __init__(self, n_cubes=1, variant="random", curriculum=False, time_obs=False, snap_grasp_aff=False,
-                 grasp_heads=1, rearrange=False, cube_heads=False):
+                 grasp_heads=1, rearrange=False, cube_heads=False, status_obs=False):
+        self.status_obs = status_obs
         self.cubes = CUBES[:n_cubes]
         self.cube_heads = cube_heads   # grasp head i <-> cube i; reach ignores its parameters
         if cube_heads:
@@ -60,7 +61,8 @@ class YouBotPnPEnv(gym.Env):
         self.prim_names = primitive_names(grasp_heads)  # discrete choices, e.g. grasp x3, reach, open
         self.n_prim = len(self.prim_names)
         self.action_space = spaces.Box(-1.0, 1.0, (self.n_prim + 4,), np.float32)
-        obs_dim = 9 * n_cubes + 7 + (n_cubes + len(SLOTS) if rearrange else 0) + int(time_obs)
+        obs_dim = (9 * n_cubes + 7 + (n_cubes + len(SLOTS) if rearrange else 0)
+                   + (n_cubes + 1 if status_obs else 0) + int(time_obs))
         self.observation_space = spaces.Box(-np.inf, np.inf, (obs_dim,), np.float32)
         self.rearrange = rearrange   # occupied/swap: blocked goals, parking in free slots
 
@@ -201,6 +203,11 @@ class YouBotPnPEnv(gym.Env):
             return [goal], False
         return [np.array([*s, CUBE_Z]) for s in SLOTS[self._buffer_mask()]], True
 
+    def _reach_is_noop(self, held):
+        """with cube_heads a reach always goes to cands[0]: it is a no-op if the held cube is already there"""
+        cands, _ = self._reach_targets(held)
+        return len(cands) > 0 and np.linalg.norm(self.world.scene.cube_pos(held)[:2] - cands[0][:2]) < PLACE_TOL
+
     def _potential(self):
         phi = float(sum(self._is_placed(c) for c in self.cubes))
         held = self._held_cube()
@@ -242,7 +249,9 @@ class YouBotPnPEnv(gym.Env):
         if self.rearrange:
             obs += [float(self._blocker(c, held) is not None) for c in self.cubes]
             obs += self._buffer_mask().astype(float).tolist()
-        if self.time_obs:
-            obs += [self.n_steps / self.max_steps]  # 0 at reset, 1 when the step limit is hit
+        if self.status_obs:
+            obs += [float(np.linalg.norm(scene.cube_pos(c) - np.asarray(self.cfg.goals[c])) < PLACE_TOL)
+                    for c in self.cubes]
+            obs += [float(held is not None and self._reach_is_noop(held))]
         return np.array(obs, dtype=np.float32)
 
