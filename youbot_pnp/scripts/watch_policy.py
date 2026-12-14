@@ -18,6 +18,7 @@ from youbot_pnp.rl.env import YouBotPnPEnv
 from youbot_pnp.rl.hybrid_sac import HybridSAC
 from youbot_pnp.scene.scene import CUBE_HALF_SIZE
 from youbot_pnp.utils.viewer_utils import GOAL_ALPHA, geom_rgba, set_fixed_camera, show_goals
+from youbot_pnp.rl.masking import masked_action
 
 
 def main():
@@ -29,6 +30,7 @@ def main():
     parser.add_argument("--seed", type=int, default=10_000,
                         help="first task seed; 10000-10019 are the eval tasks (the best model was picked on them), "
                              "20000+ are unseen")
+    parser.add_argument("--mask-invalid", action="store_true")
     args = parser.parse_args()
 
     ou.setLogLevel(ou.LOG_WARN)
@@ -64,7 +66,10 @@ def main():
                     print(f"  {c}: goal occupied by {b}")
             done, ret = False, 0.0
             while not done and viewer.is_running():
-                action, _ = model.predict(obs, deterministic=True)
+                if args.mask_invalid:
+                    action, _ = masked_action(env, model, obs)
+                else:
+                    action, _ = model.predict(obs, deterministic=True)
                 if isinstance(model, HybridSAC):
                     with torch.no_grad():
                         logits = model.policy(torch.as_tensor(obs[None], dtype=torch.float32))[0]
