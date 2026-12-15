@@ -30,8 +30,11 @@ ou.setLogLevel(ou.LOG_WARN)
 cfg = json.loads((pathlib.Path(a.model).parent / "config.json").read_text())
 env = YouBotPnPEnv(n_cubes=cfg["cubes"], variant=a.variant or cfg["variant"], time_obs=cfg.get("time_obs", False),
                    snap_grasp_aff=cfg.get("snap_grasp_aff", False), grasp_heads=cfg.get("grasp_heads", 1),
-                   rearrange=cfg.get("rearrange", False), cube_heads=cfg.get("cube_heads", False))
+                   rearrange=cfg.get("rearrange", False), cube_heads=cfg.get("cube_heads", False),
+                   status_obs=cfg.get("status_obs", False))
 agent = HybridSAC.load(a.model)
+obs_dim = env.reset(seed=0)[0].shape[0]
+assert obs_dim == agent.obs_dim, f"the env gives {obs_dim} observation values but the model expects {agent.obs_dim}"
 agent.n_candidates, agent.cand_std_scale = cfg.get("best_of_k", 1), cfg.get("cand_std_scale", 1.0)
 
 

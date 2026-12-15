@@ -40,7 +40,7 @@ def main():
                        variant=args.variant or config.get("variant", "random"),
                        time_obs=config.get("time_obs", False), snap_grasp_aff=config.get("snap_grasp_aff", False),
                        grasp_heads=config.get("grasp_heads", 1), rearrange=config.get("rearrange", False),
-                       cube_heads=config.get("cube_heads", False))
+                       cube_heads=config.get("cube_heads", False), status_obs=config.get("status_obs", False))
     if args.model.endswith(".pt"):  # saved by train_hybrid.py; predict() has the same signature as SB3's
         model = HybridSAC.load(args.model)
         model.n_candidates = config.get("best_of_k", 1)  # best-of-K is action selection, not saved in the checkpoint
