@@ -89,6 +89,7 @@ class YouBotPnPEnv(gym.Env):
         self._park_unused_cubes()
         self.task.run_for(0.5)
         self.n_steps, self.last_success = 0, True
+        self._grasp_xy = None
         self.prev_phi = self._potential()
         return self._obs(), {} # returns first obs
 
@@ -103,6 +104,9 @@ class YouBotPnPEnv(gym.Env):
 
         aff = self._affordance(name, target)          # before the robot moves
         success, sim_time = self.primitives[name].execute(target)
+        if name == "grasp" and success:     # remember where the cube was picked up
+            h = self._held_cube()
+            self._grasp_xy = None if h is None else self.world.scene.cube_pos(h)[:2].copy()
 
         self.n_steps += 1
         self.last_success = success
@@ -151,16 +155,18 @@ class YouBotPnPEnv(gym.Env):
             if held is None:
                 return 0.0
             if self.rearrange:
+                if self._reach_is_redundant(held):     # nothing would change: the cube is already where this reach goes
+                    return 0.0
                 cands, snap_any = self._reach_targets(held)
-                if len(cands):   # the held cube is already on the slot this reach would go to: nothing to do
-                    dest = min(cands, key=lambda c: np.linalg.norm(c[:2] - target[:2]))
-                    if np.linalg.norm(self.world.scene.cube_pos(held)[:2] - dest[:2]) < PLACE_TOL:
-                        return 0.0
                 if snap_any:                       # goal blocked: any free slot is fine
                     return 1.0 if len(cands) else 0.0
                 return aff_score(name, target, cands, tol=REACH_SNAP)
-            return aff_score(name, target, [self.cfg.goals[held]], tol=REACH_SNAP)
-        return 1.0 if held else 0.0                   # open: useful only when holding a cube
+        
+        if held is None:
+            return 0.0                    # open: useful only when holding a cube...
+        if self.rearrange and not self._moved_since_grasp(held):
+            return 0.0                    # ...that has been moved: grasp -> open on the spot changes nothing
+        return 1.0
 
     def _held_cube(self):
         for cube in self.cubes:
@@ -208,6 +214,22 @@ class YouBotPnPEnv(gym.Env):
         cands, _ = self._reach_targets(held)
         return len(cands) > 0 and np.linalg.norm(self.world.scene.cube_pos(held)[:2] - cands[0][:2]) < PLACE_TOL
 
+    def _moved_since_grasp(self, held):
+        return self._grasp_xy is None or np.linalg.norm(self.world.scene.cube_pos(held)[:2] - self._grasp_xy) > PLACE_TOL
+
+    def _reach_is_redundant(self, held):
+        """a reach changes nothing: the cube is already on the goal, or (goal blocked) already parked on a slot nobody needs"""
+        pos = self.world.scene.cube_pos(held)[:2]
+        cands, snap_any = self._reach_targets(held)
+        if snap_any:
+            if not self._moved_since_grasp(held):
+                return False
+            goals = np.array([self.cfg.goals[c][:2] for c in self.cubes])
+            on_slot = np.linalg.norm(SLOTS - pos, axis=1) < PLACE_TOL
+            is_goal = (np.linalg.norm(SLOTS[:, None] - goals[None], axis=-1) < SLOT_TOL).any(axis=1)
+            return bool((on_slot & ~is_goal).any())
+        return len(cands) > 0 and np.linalg.norm(pos - cands[0][:2]) < PLACE_TOL
+
     def _potential(self):
         phi = float(sum(self._is_placed(c) for c in self.cubes))
         held = self._held_cube()
@@ -253,5 +275,7 @@ class YouBotPnPEnv(gym.Env):
             obs += [float(np.linalg.norm(scene.cube_pos(c) - np.asarray(self.cfg.goals[c])) < PLACE_TOL)
                     for c in self.cubes]
             obs += [float(held is not None and self._reach_is_noop(held))]
+        if self.time_obs:
+            obs += [self.n_steps / self.max_steps]  # 0 at reset, 1 when the step limit is hit
         return np.array(obs, dtype=np.float32)
 
